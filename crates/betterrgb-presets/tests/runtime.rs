@@ -1,0 +1,208 @@
+use betterrgb_presets::*;
+use std::time::{Duration, Instant};
+
+const META: &str = r#"meta = { name = "T", category = "Abstract", tags = { "t" }, author = "test", description = "d" },"#;
+
+fn preset(body: &str) -> String {
+    format!("return {{ {META} {body} }}")
+}
+
+fn render_one(src: &str) -> Result<Vec<u8>, PresetError> {
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("t", src)?;
+    let mut inst = rt.instantiate(&m, &ParamMap::new())?;
+    inst.set_positions(&rt, &[(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)])?;
+    inst.update(&rt, 0.0)?;
+    inst.render_range(&rt, 0.0, 0, 3)?;
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    Ok(out)
+}
+
+#[test]
+fn renders_and_clamps() {
+    let out = render_one(&preset("render = function(x, y, t) return x, 0.5, 2 end")).unwrap();
+    assert_eq!(out, vec![0, 128, 255, 128, 128, 255, 255, 128, 255]);
+}
+
+#[test]
+fn nan_becomes_black() {
+    let out = render_one(&preset("render = function() return 0/0, -1, 0 end")).unwrap();
+    assert_eq!(out, vec![0; 9]);
+}
+
+#[test]
+fn wrong_return_type_is_reported() {
+    let e = render_one(&preset("render = function() return 'red' end")).unwrap_err();
+    assert!(e.message.contains("three numbers"), "{e}");
+}
+
+#[test]
+fn schema_errors_are_specific() {
+    let rt = PresetRuntime::new().unwrap();
+    let cases = [
+        ("return 5", "must `return"),
+        ("return { render = function() return 0,0,0 end }", "meta"),
+        (&*preset("controls = { { id = 'a', type = 'slider', min = 1, max = 0, default = 0 } }, render = function() return 0,0,0 end"), "min must be < max"),
+        (&*preset("controls = { { id = 'a', type = 'knob' } }, render = function() return 0,0,0 end"), "unknown control type"),
+        (&*preset("controls = { { id = 'a', type = 'color', default = 'blue' } }, render = function() return 0,0,0 end"), "hex color"),
+        (&*preset("controls = { { id = 'a', type = 'toggle' }, { id = 'a', type = 'toggle' } }, render = function() return 0,0,0 end"), "duplicate"),
+        (&*preset(""), "render"),
+        ("return { meta = { name = 'x', category = 'Nope', tags = {}, author = 'a' }, render = function() return 0,0,0 end }", "category"),
+        ("return {", "Syntax"),
+    ];
+    for (src, needle) in cases {
+        let e = rt.load_module("t", src).unwrap_err();
+        assert!(e.to_string().contains(needle), "expected '{needle}' in '{e}'");
+    }
+}
+
+#[test]
+fn sandbox_blocks_dangerous_globals() {
+    let rt = PresetRuntime::new().unwrap();
+    for g in ["os", "io", "debug", "require", "loadstring", "load", "getfenv", "setfenv", "collectgarbage", "dofile", "newproxy"] {
+        let src = preset(&format!("render = function() return 0,0,0 end, probe = {g}"));
+        let m = rt.load_module("t", &src);
+        assert!(m.is_ok());
+        let check = format!("assert({g} == nil, '{g} is reachable') return {{ {META} render = function() return 0,0,0 end }}");
+        rt.load_module("t", &check).unwrap_or_else(|e| panic!("{g} leaked: {e}"));
+    }
+    // Shared libraries are frozen.
+    let e = rt.load_module("t", "math.sin = nil return 1").unwrap_err();
+    assert!(e.message.contains("readonly"), "{e}");
+    // Bytecode loading is impossible (text mode only).
+    let e = rt.load_module("t", "\x1bLua").unwrap_err();
+    assert!(!e.message.is_empty());
+}
+
+#[test]
+fn infinite_loops_are_interrupted() {
+    let rt = PresetRuntime::new().unwrap();
+    let start = Instant::now();
+    let e = rt.load_module("t", "while true do end").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Timeout);
+    assert!(start.elapsed() < Duration::from_secs(3));
+
+    // A preset that swallows the interrupt with pcall still gets stopped.
+    let src = preset("render = function() while true do pcall(function() while true do end end) end end");
+    let m = rt.load_module("t", &src).unwrap();
+    let mut inst = rt.instantiate(&m, &ParamMap::new()).unwrap();
+    inst.set_positions(&rt, &[(0.0, 0.0)]).unwrap();
+    let e = inst.render_range(&rt, 0.0, 0, 1).unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Timeout);
+
+    // The runtime keeps working afterwards.
+    let ok = rt.load_module("t", &preset("render = function() return 1,1,1 end")).unwrap();
+    let mut inst = rt.instantiate(&ok, &ParamMap::new()).unwrap();
+    inst.set_positions(&rt, &[(0.0, 0.0)]).unwrap();
+    inst.render_range(&rt, 0.0, 0, 1).unwrap();
+}
+
+#[test]
+fn memory_bombs_are_contained() {
+    let rt = PresetRuntime::new().unwrap();
+    let e = rt.load_module("t", "local t = {} for i = 1, 1e9 do t[i] = string.rep('x', 1000) .. i end").unwrap_err();
+    assert!(matches!(e.kind, ErrorKind::Runtime | ErrorKind::Timeout), "{e}");
+    rt.collect_garbage();
+    assert!(rt.used_memory() < 8 * 1024 * 1024);
+}
+
+#[test]
+fn params_and_state_flow_through() {
+    let src = preset(
+        r##"
+        controls = {
+          { id = "c", type = "color", default = "#ff0000" },
+          { id = "k", type = "slider", min = 0, max = 1, step = 0.1, default = 1 },
+          { id = "on", type = "toggle", default = true },
+          { id = "mode", type = "dropdown", options = { "a", "b" }, default = "b" },
+        },
+        init = function(p) return { frames = 0 } end,
+        update = function(t, dt, p, s) s.frames = s.frames + 1 end,
+        render = function(x, y, t, p, s)
+          assert(p.on == true and p.mode == "b" and p.c.hex == "#ff0000")
+          return p.c.r * p.k, s.frames / 255, 0
+        end,
+    "##,
+    );
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("t", &src).unwrap();
+    let mut inst = rt.instantiate(&m, &ParamMap::new()).unwrap();
+    inst.set_positions(&rt, &[(0.0, 0.0)]).unwrap();
+    for f in 0..3 {
+        inst.update(&rt, f as f64 * 0.1).unwrap();
+    }
+    inst.render_range(&rt, 0.3, 0, 1).unwrap();
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    assert_eq!(out, vec![255, 3, 0]);
+
+    let mut ch = ParamMap::new();
+    ch.insert("k".into(), ParamValue::Number(0.5));
+    inst.set_params(&rt, &ch).unwrap();
+    inst.render_range(&rt, 0.3, 0, 1).unwrap();
+    inst.read_rgb(&mut out);
+    assert_eq!(out[0], 128);
+    ch.insert("mode".into(), ParamValue::Choice("zzz".into()));
+    assert!(inst.set_params(&rt, &ch).is_err());
+    // params are read-only from Lua
+    let bad = preset("render = function(x, y, t, p) p.x = 1 return 0,0,0 end");
+    let m = rt.load_module("t", &bad).unwrap();
+    let mut inst = rt.instantiate(&m, &ParamMap::new()).unwrap();
+    inst.set_positions(&rt, &[(0.0, 0.0)]).unwrap();
+    assert!(inst.render_range(&rt, 0.0, 0, 1).is_err());
+}
+
+#[test]
+fn print_goes_to_console() {
+    let rt = PresetRuntime::new().unwrap();
+    rt.load_module("t", &format!("print('hello', 42) {}", preset("render = function() return 0,0,0 end"))).unwrap();
+    assert_eq!(rt.take_logs(), vec!["hello\t42".to_string()]);
+}
+
+#[test]
+fn library_hot_reloads_and_keeps_last_good_version() {
+    let dir = std::env::temp_dir().join(format!("brgb-lib-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let rt = PresetRuntime::new().unwrap();
+    let mut lib = PresetLibrary::new(&dir);
+    std::fs::write(dir.join("one.lua"), preset("render = function() return 1,0,0 end")).unwrap();
+    std::fs::write(dir.join("Bad Name.lua"), "ignored").unwrap();
+    assert_eq!(lib.scan(&rt), vec![LibraryChange::Added("one".into())]);
+    assert!(lib.scan(&rt).is_empty());
+
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(dir.join("one.lua"), "return { broken").unwrap();
+    assert_eq!(lib.scan(&rt), vec![LibraryChange::Failed("one".into())]);
+    let e = lib.get("one").unwrap();
+    assert!(e.module.is_some(), "last good version kept");
+    assert!(e.error.is_some());
+
+    std::fs::write(dir.join("one.lua"), preset("render = function() return 0,1,0.5 end")).unwrap();
+    assert_eq!(lib.scan(&rt), vec![LibraryChange::Reloaded("one".into())]);
+    assert!(lib.get("one").unwrap().error.is_none());
+
+    std::fs::remove_file(dir.join("one.lua")).unwrap();
+    assert_eq!(lib.scan(&rt), vec![LibraryChange::Removed("one".into())]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn template_validates() {
+    let r = validate_source("template", PRESET_TEMPLATE, &ValidateOptions::default());
+    assert!(r.ok, "{:?}", r.errors);
+    assert!(r.bench.unwrap().mean_us < validate::FRAME_BUDGET_US);
+}
+
+#[test]
+fn validator_catches_nan_and_slowness() {
+    let r = validate_source("nan", &preset("render = function(x) return math.log(x - 2), 0, 0 end"), &Default::default());
+    assert!(!r.ok);
+    assert!(r.errors[0].contains("NaN"), "{:?}", r.errors);
+
+    let slow = preset("render = function(x) local s = 0 for i = 1, 4000 do s = s + math.sin(i * x) end return 0,0,0 end");
+    let r = validate_source("slow", &slow, &Default::default());
+    assert!(!r.ok);
+    assert!(r.errors.iter().any(|e| e.contains("too slow")), "{:?}", r.errors);
+}

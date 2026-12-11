@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            bundle: deb
+          - os: windows-latest
+            bundle: nsis
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/betterrgb-ui/package-lock.json
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libxdo-dev \
+            libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Validate presets
+        run: cargo run --release -q -p betterrgb-cli -- validate-preset --all presets
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/build.sh --bundle
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/build.ps1 -Bundle
+
+      - name: Resource benchmark
+        shell: bash
+        run: |
+          pip install psutil
+          python3 scripts/bench_daemon.py --seconds 10 --json bench.json || true
+          cat bench.json || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: betterrgb-${{ runner.os }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.deb
+            dist/*.exe
+            bench.json
+          if-no-files-found: warn

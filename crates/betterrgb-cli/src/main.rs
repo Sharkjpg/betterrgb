@@ -1,0 +1,455 @@
+//! `betterrgb-cli`: preset tooling and a thin client for the running daemon.
+
+use betterrgb_presets::validate::BenchResult;
+use betterrgb_presets::{validate_source, ParamMap, PresetRuntime, ValidateOptions, ValidationReport};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const HELP: &str = "betterrgb-cli - BetterRGB command line
+
+PRESET TOOLS (no daemon needed):
+  validate-preset <file.lua>...      Check schema, run with fuzzed params, benchmark 500 LEDs
+      --all <dir>                    Validate every .lua file in a folder
+      --builtin                      Validate the presets compiled into this binary
+      --json                         Machine-readable output
+      --leds <n> --frames <n>        Benchmark size (default 500 LEDs, 400 frames)
+  new-preset <id> [--dir <dir>]      Create <id>.lua from the template
+  preview <file.lua> [--seconds s] [--cols n] [--rows n] [--set key=value]...
+                                     Animate a preset in the terminal (24-bit color)
+
+DAEMON CLIENT:
+  status [--json]                    Daemon, backend and active preset
+  devices                            Devices with LED counts, bus, FPS cap, brightness
+  presets                            Installed presets
+  set-preset <id> [key=value]...     Activate a preset (optionally with parameters)
+  set-param <key=value>...           Change parameters of the active preset
+  pause | resume                     Blank / resume lighting
+  brightness <0-100>                 Global brightness
+  device <key> [--enable|--disable] [--fps <n|auto>] [--brightness <0-100>]
+  shutdown                           Stop the daemon
+";
+
+fn main() {
+    #[cfg(unix)]
+    {
+        // Behave like a normal Unix tool when piped into `head` (exit quietly on SIGPIPE).
+        extern "C" {
+            fn signal(sig: i32, h: usize) -> usize;
+        }
+        unsafe { signal(13, 0) };
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = match run(&args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            2
+        }
+    };
+    std::process::exit(code);
+}
+
+fn run(args: &[String]) -> Result<i32, String> {
+    let Some(cmd) = args.first() else {
+        print!("{HELP}");
+        return Ok(0);
+    };
+    let rest = &args[1..];
+    match cmd.as_str() {
+        "-h" | "--help" | "help" => {
+            print!("{HELP}");
+            Ok(0)
+        }
+        "-V" | "--version" => {
+            println!("betterrgb-cli {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
+        "validate-preset" | "validate" => validate_cmd(rest),
+        "new-preset" => new_preset(rest),
+        "preview" => preview(rest),
+        "status" => status_cmd(rest),
+        "devices" => devices_cmd(),
+        "presets" => presets_cmd(),
+        "set-preset" => {
+            let id = rest.first().ok_or("set-preset needs a preset id")?;
+            let params = parse_kv(&rest[1..])?;
+            daemon_print(api("POST", "/api/active", Some(json!({ "id": id, "params": params })))?)
+        }
+        "set-param" => daemon_print(api("PATCH", "/api/active/params", Some(Value::Object(parse_kv(rest)?)))?),
+        "pause" => daemon_print(api("POST", "/api/settings", Some(json!({ "paused": true })))?),
+        "resume" => daemon_print(api("POST", "/api/settings", Some(json!({ "paused": false })))?),
+        "brightness" => {
+            let v: u8 = rest.first().and_then(|s| s.parse().ok()).ok_or("brightness needs 0-100")?;
+            daemon_print(api("POST", "/api/settings", Some(json!({ "brightness": v.min(100) })))?)
+        }
+        "device" => device_cmd(rest),
+        "shutdown" => daemon_print(api("POST", "/api/shutdown", None)?),
+        o => Err(format!("unknown command '{o}' (see --help)")),
+    }
+}
+
+// ----------------------------------------------------------------------------------------
+// validate-preset
+// ----------------------------------------------------------------------------------------
+
+fn validate_cmd(args: &[String]) -> Result<i32, String> {
+    let mut files: Vec<(String, String)> = Vec::new(); // (id, source)
+    let mut as_json = false;
+    let mut opts = ValidateOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => as_json = true,
+            "--builtin" => {
+                for (id, src) in betterrgb_presets::BUILTIN_PRESETS {
+                    files.push((id.to_string(), src.to_string()));
+                }
+            }
+            "--all" => {
+                i += 1;
+                let dir = args.get(i).ok_or("--all needs a folder")?;
+                let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+                    .map_err(|e| format!("{dir}: {e}"))?
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().map(|x| x == "lua").unwrap_or(false))
+                    .collect();
+                paths.sort();
+                for p in paths {
+                    files.push(read_preset(&p)?);
+                }
+            }
+            "--leds" => {
+                i += 1;
+                opts.leds = args.get(i).and_then(|s| s.parse().ok()).ok_or("bad --leds")?;
+            }
+            "--frames" => {
+                i += 1;
+                opts.bench_frames = args.get(i).and_then(|s| s.parse().ok()).ok_or("bad --frames")?;
+            }
+            f if f.starts_with("--") => return Err(format!("unknown option {f}")),
+            f => files.push(read_preset(Path::new(f))?),
+        }
+        i += 1;
+    }
+    if files.is_empty() {
+        return Err("validate-preset needs a .lua file, --all <dir> or --builtin".into());
+    }
+    let mut reports = Vec::new();
+    for (id, src) in &files {
+        let r = validate_source(id, src, &opts);
+        if !as_json {
+            print_report(&r);
+        }
+        reports.push(r);
+    }
+    let failed = reports.iter().filter(|r| !r.ok).count();
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&reports).unwrap());
+    } else if reports.len() > 1 {
+        let worst = reports.iter().filter_map(|r| r.bench.as_ref()).map(|b| b.mean_us).fold(0.0f64, f64::max);
+        println!(
+            "\n{} of {} presets passed, slowest mean frame {:.0} µs for {} LEDs (budget {:.0} µs)",
+            reports.len() - failed,
+            reports.len(),
+            worst,
+            opts.leds,
+            opts.budget_us
+        );
+    }
+    Ok(if failed > 0 { 1 } else { 0 })
+}
+
+fn read_preset(p: &Path) -> Result<(String, String), String> {
+    let src = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let id = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "preset".into());
+    Ok((id, src))
+}
+
+fn print_report(r: &ValidationReport) {
+    let color = std::env::var_os("NO_COLOR").is_none();
+    let (ok, bad, dim, end) = if color { ("\x1b[32m", "\x1b[31m", "\x1b[2m", "\x1b[0m") } else { ("", "", "", "") };
+    let name = r.meta.as_ref().map(|m| m.name.as_str()).unwrap_or("?");
+    if r.ok {
+        print!("{ok}PASS{end} {:<22} {dim}{name}{end}", r.id);
+    } else {
+        print!("{bad}FAIL{end} {:<22} {dim}{name}{end}", r.id);
+    }
+    if let Some(b) = &r.bench {
+        print!("  {}", bench_line(b));
+    }
+    println!();
+    for e in &r.errors {
+        println!("     {bad}error:{end} {e}");
+    }
+    for w in &r.warnings {
+        println!("     warning: {w}");
+    }
+}
+
+fn bench_line(b: &BenchResult) -> String {
+    format!(
+        "{:>6.1} µs/frame (p99 {:>6.1}, {:>5.0} ns/LED, {:>3.0}% of budget)",
+        b.mean_us,
+        b.p99_us,
+        b.per_led_ns,
+        b.mean_us / b.budget_us * 100.0
+    )
+}
+
+// ----------------------------------------------------------------------------------------
+// new-preset
+// ----------------------------------------------------------------------------------------
+
+fn new_preset(args: &[String]) -> Result<i32, String> {
+    let id = args.first().ok_or("new-preset needs an id, e.g. new-preset my-glow")?;
+    if !betterrgb_presets::is_valid_id(id) {
+        return Err("preset ids use lowercase letters, digits, '-' and '_' (max 48)".into());
+    }
+    let dir = match args.iter().position(|a| a == "--dir") {
+        Some(i) => PathBuf::from(args.get(i + 1).ok_or("--dir needs a folder")?),
+        None => PathBuf::from("."),
+    };
+    let path = dir.join(format!("{id}.lua"));
+    if path.exists() {
+        return Err(format!("{} already exists", path.display()));
+    }
+    std::fs::write(&path, betterrgb_presets::PRESET_TEMPLATE).map_err(|e| e.to_string())?;
+    println!("created {}", path.display());
+    println!("next: betterrgb-cli validate-preset {}", path.display());
+    Ok(0)
+}
+
+// ----------------------------------------------------------------------------------------
+// preview
+// ----------------------------------------------------------------------------------------
+
+fn preview(args: &[String]) -> Result<i32, String> {
+    let mut file = None;
+    let (mut seconds, mut cols, mut rows) = (5.0f64, 60usize, 18usize);
+    let mut params = serde_json::Map::new();
+    let mut i = 0;
+    while i < args.len() {
+        let next = |i: usize| args.get(i + 1).cloned().ok_or(format!("{} needs a value", args[i]));
+        match args[i].as_str() {
+            "--seconds" => seconds = next(i)?.parse().map_err(|_| "bad --seconds")?,
+            "--cols" => cols = next(i)?.parse().map_err(|_| "bad --cols")?,
+            "--rows" => rows = next(i)?.parse().map_err(|_| "bad --rows")?,
+            "--set" => params.extend(parse_kv(&[next(i)?])?),
+            f => {
+                file = Some(f.to_string());
+                i += 1;
+                continue;
+            }
+        }
+        i += 2;
+    }
+    let file = file.ok_or("preview needs a .lua file")?;
+    let (id, src) = read_preset(Path::new(&file))?;
+    let rt = PresetRuntime::new().map_err(|e| e.to_string())?;
+    let module = rt.load_module(&id, &src).map_err(|e| e.to_string())?;
+    let overrides: ParamMap = serde_json::from_value(Value::Object(params)).map_err(|e| format!("bad parameter: {e}"))?;
+    let mut inst = rt.instantiate(&module, &overrides).map_err(|e| e.to_string())?;
+    // Two pixels per character cell (upper half block), aspect roughly matching the 1000x600 canvas.
+    let (w, h) = (cols.max(4), rows.max(2) * 2);
+    let mut pos = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            pos.push(((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32));
+        }
+    }
+    inst.set_positions(&rt, &pos).map_err(|e| e.to_string())?;
+    let mut rgb = Vec::new();
+    let start = Instant::now();
+    let mut out = std::io::stdout();
+    print!("\x1b[?25l");
+    let mut first = true;
+    loop {
+        let t = start.elapsed().as_secs_f64();
+        inst.update(&rt, t).map_err(|e| e.to_string())?;
+        inst.render_range(&rt, t, 0, w * h).map_err(|e| e.to_string())?;
+        inst.read_rgb(&mut rgb);
+        let mut s = String::with_capacity(w * h * 20);
+        if !first {
+            s.push_str(&format!("\x1b[{}A", h / 2));
+        }
+        first = false;
+        for row in 0..h / 2 {
+            for x in 0..w {
+                let a = &rgb[((row * 2) * w + x) * 3..][..3];
+                let b = &rgb[((row * 2 + 1) * w + x) * 3..][..3];
+                s.push_str(&format!("\x1b[38;2;{};{};{}m\x1b[48;2;{};{};{}m▀", a[0], a[1], a[2], b[0], b[1], b[2]));
+            }
+            s.push_str("\x1b[0m\n");
+        }
+        let _ = out.write_all(s.as_bytes());
+        let _ = out.flush();
+        for l in rt.take_logs() {
+            eprintln!("[print] {l}");
+        }
+        if t >= seconds {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(33));
+    }
+    print!("\x1b[?25h");
+    println!("{} ({})", module.meta.name, module.meta.category);
+    Ok(0)
+}
+
+fn parse_kv(items: &[String]) -> Result<serde_json::Map<String, Value>, String> {
+    let mut m = serde_json::Map::new();
+    for it in items {
+        let (k, v) = it.split_once('=').ok_or_else(|| format!("expected key=value, got '{it}'"))?;
+        let val = if v == "true" || v == "false" {
+            Value::Bool(v == "true")
+        } else if let Ok(n) = v.parse::<f64>() {
+            json!(n)
+        } else {
+            Value::String(v.to_string())
+        };
+        m.insert(k.to_string(), val);
+    }
+    Ok(m)
+}
+
+// ----------------------------------------------------------------------------------------
+// daemon client (plain HTTP/1.0 over 127.0.0.1, token from daemon.json)
+// ----------------------------------------------------------------------------------------
+
+fn runtime_info() -> Result<(u16, String), String> {
+    let dir = betterrgb_daemon::paths::config_dir();
+    let f = betterrgb_daemon::paths::runtime_file(&dir);
+    let s = std::fs::read_to_string(&f).map_err(|_| format!("the BetterRGB daemon is not running ({} not found)", f.display()))?;
+    let v: Value = serde_json::from_str(&s).map_err(|e| e.to_string())?;
+    let port = v["port"].as_u64().ok_or("daemon.json has no port")? as u16;
+    let token = v["token"].as_str().ok_or("daemon.json has no token")?.to_string();
+    Ok((port, token))
+}
+
+pub fn api(method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    let (port, token) = runtime_info()?;
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("cannot reach the daemon on port {port}: {e}"))?;
+    c.set_read_timeout(Some(Duration::from_secs(10))).ok();
+    let data = body.map(|b| serde_json::to_vec(&b).unwrap()).unwrap_or_default();
+    let head = format!(
+        "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nX-BetterRGB-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        data.len()
+    );
+    c.write_all(head.as_bytes()).and_then(|_| c.write_all(&data)).map_err(|e| e.to_string())?;
+    let mut resp = Vec::new();
+    c.read_to_end(&mut resp).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&resp);
+    let (head, body) = text.split_once("\r\n\r\n").ok_or("malformed response from daemon")?;
+    let status: u16 = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let v: Value = serde_json::from_str(body).unwrap_or(Value::String(body.to_string()));
+    if !(200..300).contains(&status) {
+        return Err(v.get("error").and_then(|e| e.as_str()).map(String::from).unwrap_or_else(|| format!("HTTP {status}")));
+    }
+    Ok(v)
+}
+
+fn daemon_print(v: Value) -> Result<i32, String> {
+    println!("{}", serde_json::to_string_pretty(&v).unwrap());
+    Ok(0)
+}
+
+fn devices_cmd() -> Result<i32, String> {
+    let v = api("GET", "/api/devices", None)?;
+    println!("{:<34} {:>5}  {:<10} {:>6} {:>5} {:>4}  {}", "KEY", "LEDS", "BUS", "FPS", "BRT", "ON", "NAME");
+    for d in v.as_array().cloned().unwrap_or_default() {
+        println!(
+            "{:<34} {:>5}  {:<10} {:>6} {:>4}% {:>4}  {}",
+            d["key"].as_str().unwrap_or(""),
+            d["led_count"],
+            d["bus_label"].as_str().unwrap_or(""),
+            format!("{:.0}/{}", d["stats"]["fps"].as_f64().unwrap_or(0.0), d["fps_cap"]),
+            d["brightness"],
+            if d["enabled"].as_bool().unwrap_or(false) { "yes" } else { "no" },
+            d["name"].as_str().unwrap_or(""),
+        );
+    }
+    Ok(0)
+}
+
+fn presets_cmd() -> Result<i32, String> {
+    let v = api("GET", "/api/presets", None)?;
+    for p in v.as_array().cloned().unwrap_or_default() {
+        let star = if p["favorite"].as_bool().unwrap_or(false) { "★" } else { " " };
+        let active = if p["active"].as_bool().unwrap_or(false) { "▶" } else { " " };
+        let err = if p["error"].is_null() { String::new() } else { format!("  [error: {}]", p["error"]["message"].as_str().unwrap_or("?")) };
+        println!(
+            "{active}{star} {:<22} {:<10} {}{err}",
+            p["id"].as_str().unwrap_or(""),
+            p["category"].as_str().unwrap_or(""),
+            p["name"].as_str().unwrap_or("")
+        );
+    }
+    Ok(0)
+}
+
+fn device_cmd(args: &[String]) -> Result<i32, String> {
+    let key = args.first().ok_or("device needs a device key (see `betterrgb-cli devices`)")?;
+    let mut patch = serde_json::Map::new();
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--enable" => {
+                patch.insert("enabled".into(), json!(true));
+            }
+            "--disable" => {
+                patch.insert("enabled".into(), json!(false));
+            }
+            "--fps" => {
+                i += 1;
+                let v = args.get(i).ok_or("--fps needs a number or 'auto'")?;
+                patch.insert("fps_cap".into(), if v == "auto" { Value::Null } else { json!(v.parse::<u32>().map_err(|_| "bad --fps")?) });
+            }
+            "--brightness" => {
+                i += 1;
+                patch.insert("brightness".into(), json!(args.get(i).and_then(|s| s.parse::<u8>().ok()).ok_or("bad --brightness")?));
+            }
+            o => return Err(format!("unknown option {o}")),
+        }
+        i += 1;
+    }
+    let path = format!("/api/devices/{}", percent_encode(key));
+    daemon_print(api("PATCH", &path, Some(Value::Object(patch)))?)
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
+}
+
+fn status_cmd(rest: &[String]) -> Result<i32, String> {
+    let s = api("GET", "/api/status", None)?;
+    if rest.iter().any(|a| a == "--json") {
+        return daemon_print(s);
+    }
+    let st = &s["backend"]["status"];
+    println!("BetterRGB daemon {}, up {} s", s["version"].as_str().unwrap_or("?"), s["uptime"]);
+    println!("backend:    {} ({}): {}", s["backend"]["id"].as_str().unwrap_or("?"),
+        st["state"].as_str().unwrap_or("?"), st["detail"].as_str().unwrap_or(""));
+    println!("devices:    {} with {} LEDs", s["devices"], s["leds"]);
+    match s["active"]["name"].as_str() {
+        Some(n) => println!("preset:     {} ({})", n, s["active"]["id"].as_str().unwrap_or("")),
+        None => println!("preset:     none"),
+    }
+    if let Some(e) = s["active_error"].as_object() {
+        println!("error:      {}: {}", e.get("kind").and_then(|v| v.as_str()).unwrap_or(""), e.get("message").and_then(|v| v.as_str()).unwrap_or(""));
+    }
+    println!("brightness: {}%{}", s["brightness"], if s["paused"].as_bool() == Some(true) { " (paused)" } else { "" });
+    println!("render:     {:.0} us per frame, Lua memory {:.1} MB", s["render_us"].as_f64().unwrap_or(0.0),
+        s["lua_memory"].as_f64().unwrap_or(0.0) / 1_048_576.0);
+    println!("presets:    {}", s["presets_dir"].as_str().unwrap_or(""));
+    Ok(0)
+}

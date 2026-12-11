@@ -1,0 +1,12 @@
+[package]
+name = "betterrgb-presets"
+description = "Sandboxed Luau preset runtime, schema, validator and hot-reloading library for BetterRGB"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mlua.workspace = true
+serde.workspace = true
+serde_json.workspace = true

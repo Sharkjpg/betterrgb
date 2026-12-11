@@ -1,0 +1,16 @@
+[package]
+name = "betterrgb-cli"
+description = "BetterRGB command line: validate/benchmark presets, preview them in the terminal, talk to the daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "betterrgb-cli"
+path = "src/main.rs"
+
+[dependencies]
+betterrgb-presets = { path = "../betterrgb-presets" }
+betterrgb-daemon = { path = "../betterrgb-daemon", default-features = false }
+serde_json.workspace = true

@@ -1,0 +1,11 @@
+/target
+node_modules/
+dist/
+apps/betterrgb-ui/src-tauri/target
+apps/betterrgb-ui/src-tauri/gen
+*.log
+__pycache__/
+
+# Daemon copied in for Tauri installer builds
+apps/betterrgb-ui/src-tauri/binaries/
+*.tsbuildinfo

@@ -1,0 +1,113 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink-950: #05060a;
+  --color-ink-900: #0a0c14;
+  --color-ink-850: #0f1220;
+  --color-ink-800: #151a2b;
+  --color-ink-700: #1f2538;
+  --color-ink-600: #2c3450;
+  --color-accent: #3ee6ff;
+  --color-accent2: #8b5cf6;
+  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "Ubuntu", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 700px at 85% -10%, rgba(139, 92, 246, 0.18), transparent 60%),
+    radial-gradient(900px 600px at -10% 110%, rgba(62, 230, 255, 0.12), transparent 60%),
+    var(--color-ink-950);
+  color: #e6e9f5;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+.glass {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.02));
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+.glow-ring {
+  box-shadow:
+    0 0 0 1px rgba(62, 230, 255, 0.55),
+    0 0 24px -4px rgba(62, 230, 255, 0.45);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+input[type="range"] {
+  accent-color: var(--color-accent);
+}
+
+.cm-editor {
+  height: 100%;
+  font-size: 13px;
+}
+.cm-editor.cm-focused {
+  outline: none;
+}
+.cm-scroller {
+  font-family: var(--font-mono) !important;
+}
+
+/* Native <select> popups follow the OS theme (WebKitGTK/WebView2); force the dark look. */
+:root {
+  color-scheme: dark;
+}
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-color: var(--color-ink-800);
+  color: #e2e8f0;
+  padding-right: 1.75rem !important;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'><path d='M1 1l4 4 4-4' stroke='%2394a3b8' stroke-width='1.5' fill='none' stroke-linecap='round'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 0.6rem center;
+}
+select option {
+  background-color: var(--color-ink-800);
+  color: #e2e8f0;
+}
+.cm-gutters {
+  background: transparent !important;
+  border-right: 1px solid rgb(255 255 255 / 0.05) !important;
+  color: #475569 !important;
+}
+.cm-activeLine {
+  background: rgb(255 255 255 / 0.03) !important;
+}
+.cm-activeLineGutter {
+  background: rgb(255 255 255 / 0.04) !important;
+  color: #94a3b8 !important;
+}
+.cm-cursor {
+  border-left-color: #3ee6ff !important;
+}
+.cm-selectionBackground,
+.cm-focused .cm-selectionBackground {
+  background: rgb(62 230 255 / 0.18) !important;
+}

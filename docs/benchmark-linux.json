@@ -1,0 +1,145 @@
+{
+  "host": {
+    "os": "Linux-6.18.44-fc-v1523-x86_64-with-glibc2.39",
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "cpus": 4
+  },
+  "results": [
+    {
+      "scenario": "forced-60",
+      "args": [
+        "--force-fps",
+        "60",
+        "--preset",
+        "cyber-blue-purple"
+      ],
+      "leds": 500,
+      "devices": 7,
+      "preset": "cyber-blue-purple",
+      "seconds": 30.0,
+      "rss_mib": 9.59,
+      "peak_rss_mib": 9.62,
+      "pss_mib": 7.82,
+      "threads": 9,
+      "cpu_pct_one_core": 1.23,
+      "cpu_pct_total": 0.308,
+      "render_frames_per_s": 60.0,
+      "led_evals_per_s": 29794,
+      "render_us_avg": 153.7,
+      "lua_heap_kib": 992.4,
+      "device_fps": {
+        "mock:front-fan-1": 60.0,
+        "mock:front-fan-2": 60.0,
+        "mock:front-fan-3": 60.0,
+        "mock:top-strip": 60.0,
+        "mock:gpu-bar": 60.0,
+        "mock:keyboard": 60.0,
+        "mock:rear-strip": 60.0
+      },
+      "device_updates_sent_total": 12266,
+      "device_updates_skipped_total": 1454,
+      "gpu_libraries_loaded": []
+    },
+    {
+      "scenario": "heavy-60",
+      "args": [
+        "--force-fps",
+        "60",
+        "--preset",
+        "nebula"
+      ],
+      "leds": 500,
+      "devices": 7,
+      "preset": "nebula",
+      "seconds": 30.0,
+      "rss_mib": 9.6,
+      "peak_rss_mib": 9.62,
+      "pss_mib": 7.79,
+      "threads": 9,
+      "cpu_pct_one_core": 2.4,
+      "cpu_pct_total": 0.599,
+      "render_frames_per_s": 60.0,
+      "led_evals_per_s": 30012,
+      "render_us_avg": 294.9,
+      "lua_heap_kib": 1024.4,
+      "device_fps": {
+        "mock:front-fan-1": 60.0,
+        "mock:front-fan-2": 60.0,
+        "mock:front-fan-3": 60.0,
+        "mock:top-strip": 60.0,
+        "mock:gpu-bar": 60.0,
+        "mock:keyboard": 60.0,
+        "mock:rear-strip": 60.0
+      },
+      "device_updates_sent_total": 13938,
+      "device_updates_skipped_total": 41,
+      "gpu_libraries_loaded": []
+    },
+    {
+      "scenario": "adaptive",
+      "args": [
+        "--preset",
+        "cyber-blue-purple"
+      ],
+      "leds": 500,
+      "devices": 7,
+      "preset": "cyber-blue-purple",
+      "seconds": 30.0,
+      "rss_mib": 9.65,
+      "peak_rss_mib": 9.67,
+      "pss_mib": 7.86,
+      "threads": 9,
+      "cpu_pct_one_core": 1.13,
+      "cpu_pct_total": 0.283,
+      "render_frames_per_s": 60.0,
+      "led_evals_per_s": 28192,
+      "render_us_avg": 134.6,
+      "lua_heap_kib": 1024.4,
+      "device_fps": {
+        "mock:front-fan-1": 60.0,
+        "mock:front-fan-2": 60.0,
+        "mock:front-fan-3": 60.0,
+        "mock:top-strip": 60.0,
+        "mock:gpu-bar": 15.0,
+        "mock:keyboard": 60.0,
+        "mock:rear-strip": 60.0
+      },
+      "device_updates_sent_total": 10780,
+      "device_updates_skipped_total": 1436,
+      "gpu_libraries_loaded": []
+    },
+    {
+      "scenario": "static",
+      "args": [
+        "--preset",
+        "solid-color"
+      ],
+      "leds": 500,
+      "devices": 7,
+      "preset": "solid-color",
+      "seconds": 30.0,
+      "rss_mib": 9.51,
+      "peak_rss_mib": 9.54,
+      "pss_mib": 7.77,
+      "threads": 9,
+      "cpu_pct_one_core": 0.17,
+      "cpu_pct_total": 0.042,
+      "render_frames_per_s": 8.0,
+      "led_evals_per_s": 2013,
+      "render_us_avg": 32.4,
+      "lua_heap_kib": 1024.4,
+      "device_fps": {
+        "mock:front-fan-1": 4.0,
+        "mock:front-fan-2": 4.0,
+        "mock:front-fan-3": 4.0,
+        "mock:top-strip": 4.0,
+        "mock:gpu-bar": 4.0,
+        "mock:keyboard": 4.0,
+        "mock:rear-strip": 4.0
+      },
+      "device_updates_sent_total": 7,
+      "device_updates_skipped_total": 1631,
+      "gpu_libraries_loaded": []
+    }
+  ]
+}

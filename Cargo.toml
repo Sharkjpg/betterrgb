@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/betterrgb-presets",
+    "crates/betterrgb-daemon",
+    "crates/betterrgb-cli",
+    "apps/betterrgb-ui/src-tauri",
+]
+# The Tauri UI needs WebKitGTK/WebView2 system libraries; keep plain `cargo build`/`cargo test`
+# limited to the headless crates. Build the UI with `npm run tauri build` (see README).
+default-members = [
+    "crates/betterrgb-presets",
+    "crates/betterrgb-daemon",
+    "crates/betterrgb-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Sharkjpg/betterrgb"
+rust-version = "1.88"
+
+[workspace.dependencies]
+mlua = { version = "0.12", default-features = false, features = ["luau-jit"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.bench-release]
+inherits = "release"
