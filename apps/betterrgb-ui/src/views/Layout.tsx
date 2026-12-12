@@ -6,6 +6,14 @@ import { ZoneWiring } from "../components/ZoneWiring";
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 10;
 
+/** One undo step: the placements of these items before the change. */
+type Snap = { key: string; placement: Placement }[];
+
+const MAX_HISTORY = 100;
+
+const samePlacement = (a: Placement, b: Placement) =>
+  a.x === b.x && a.y === b.y && a.rotation === b.rotation && a.scale_x === b.scale_x && a.scale_y === b.scale_y;
+
 type Drag =
   | { mode: "move"; key: string; dx: number; dy: number }
   | { mode: "rotate"; key: string; cx: number; cy: number; start: number; base: number }
@@ -30,6 +38,13 @@ export default function LayoutView({ status }: { status: Status | null }) {
   const [, setTick] = useState(0);
   const bg = useRef<HTMLCanvasElement>(null);
   const lastSend = useRef(0);
+  const layoutRef = useRef<Layout | null>(null);
+  layoutRef.current = layout;
+  const undoStack = useRef<Snap[]>([]);
+  const redoStack = useRef<Snap[]>([]);
+  /** Placement of the item being dragged / slid, captured when the gesture starts. */
+  const gesture = useRef<{ key: string; before: Placement } | null>(null);
+  const [, setHistTick] = useState(0);
 
   const load = useCallback(() => get<Layout>("/api/layout").then(setLayout).catch(() => {}), []);
   useEffect(() => {
@@ -123,6 +138,71 @@ export default function LayoutView({ status }: { status: Status | null }) {
     }
   };
 
+  const snapOf = (keys: string[]): Snap =>
+    (layoutRef.current?.items ?? []).filter((i) => keys.includes(i.key)).map((i) => ({ key: i.key, placement: i.placement }));
+
+  const pushUndo = (snap: Snap) => {
+    if (!snap.length) return;
+    undoStack.current = [...undoStack.current.slice(-(MAX_HISTORY - 1)), snap];
+    redoStack.current = [];
+    setHistTick((x) => x + 1);
+  };
+
+  const beginGesture = (key: string) => {
+    const it = layoutRef.current?.items.find((d) => d.key === key);
+    if (it && !gesture.current) gesture.current = { key, before: it.placement };
+  };
+
+  const endGesture = () => {
+    const g = gesture.current;
+    gesture.current = null;
+    if (!g) return;
+    const it = layoutRef.current?.items.find((d) => d.key === g.key);
+    if (it && !samePlacement(it.placement, g.before)) pushUndo([{ key: g.key, placement: g.before }]);
+  };
+
+  /** One-shot change (buttons) that can be undone. */
+  const applyPlacement = (key: string, pl: Placement) => {
+    pushUndo(snapOf([key]));
+    setPlacement(key, pl, "now");
+  };
+
+  /** Pops a step from one stack, pushes the current state onto the other, and applies it. */
+  const travel = (from: React.MutableRefObject<Snap[]>, to: React.MutableRefObject<Snap[]>) => {
+    if (drag) return;
+    const snap = from.current.pop();
+    if (!snap) return;
+    const live = snap.filter((s) => layoutRef.current?.items.some((i) => i.key === s.key));
+    to.current.push(snapOf(live.map((s) => s.key)));
+    for (const s of live) setPlacement(s.key, s.placement, "now");
+    if (live.length === 1) setSel(live[0].key);
+    setHistTick((x) => x + 1);
+  };
+  const undo = () => travel(undoStack, redoStack);
+  const redo = () => travel(redoStack, undoStack);
+
+  const keys = useRef({ undo, redo });
+  keys.current = { undo, redo };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      // Leave text fields their own undo.
+      if (t && (t.isContentEditable || t.tagName === "TEXTAREA" || (t.tagName === "INPUT" && (t as HTMLInputElement).type !== "range")))
+        return;
+      const k = e.key.toLowerCase();
+      if (k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        keys.current.undo();
+      } else if (k === "y" || (k === "z" && e.shiftKey)) {
+        e.preventDefault();
+        keys.current.redo();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   /** Structural changes (split, shape, name) rebuild the items, so reload the layout. */
   const patchAndReload = async (deviceKey: string, body: object) => {
     await api("PATCH", `/api/devices/${encodeURIComponent(deviceKey)}`, body).catch(() => {});
@@ -174,6 +254,7 @@ export default function LayoutView({ status }: { status: Status | null }) {
       const d = layout.items.find((x) => x.key === drag.key);
       if (d) setPlacement(d.key, d.placement, "now");
     }
+    endGesture();
     setDrag(null);
   };
 
@@ -181,6 +262,7 @@ export default function LayoutView({ status }: { status: Status | null }) {
     e.stopPropagation();
     svg.current?.setPointerCapture(e.pointerId);
     const { lx, ly } = toLocal(toSvg(e), d.placement);
+    beginGesture(d.key);
     setDrag({ mode: "scale", key: d.key, axis, base: d.placement, startLx: lx, startLy: ly });
   };
 
@@ -233,7 +315,9 @@ export default function LayoutView({ status }: { status: Status | null }) {
             <g stroke="rgba(255,255,255,0.04)" strokeWidth={1}>
               {grid}
             </g>
-            {items.map((d) => {
+            {/* The selected item is drawn last so it stays on top: it can be grabbed, scaled and
+                rotated even where other devices overlap it. */}
+            {(sel ? [...items.filter((i) => i.key !== sel), ...items.filter((i) => i.key === sel)] : items).map((d) => {
               const pl = d.placement;
               const isSel = d.key === sel;
               // Scale is applied to coordinates (not an SVG scale), so LEDs stay round when
@@ -254,6 +338,7 @@ export default function LayoutView({ status }: { status: Status | null }) {
                     (e.currentTarget.ownerSVGElement as SVGSVGElement).setPointerCapture(e.pointerId);
                     const p = toSvg(e);
                     setSel(d.key);
+                    beginGesture(d.key);
                     setDrag({ mode: "move", key: d.key, dx: p.x - pl.x, dy: p.y - pl.y });
                   }}
                 >
@@ -293,6 +378,7 @@ export default function LayoutView({ status }: { status: Status | null }) {
                           e.stopPropagation();
                           (e.currentTarget.ownerSVGElement as SVGSVGElement).setPointerCapture(e.pointerId);
                           const p = toSvg(e);
+                          beginGesture(d.key);
                           setDrag({
                             mode: "rotate",
                             key: d.key,
@@ -364,7 +450,7 @@ export default function LayoutView({ status }: { status: Status | null }) {
           </svg>
         </div>
         <div className="pointer-events-none absolute bottom-3 left-4 text-[11px] text-slate-500">
-          Drag to move · top handle rotates · side/bottom handles stretch X/Y · corner resizes · Alt for free placement ·
+          Drag to move · top handle rotates · side/bottom handles stretch X/Y · corner resizes · Alt for free placement · Ctrl+Z undo ·
           double-click empty space to trigger reactive presets
         </div>
       </Panel>
@@ -372,14 +458,24 @@ export default function LayoutView({ status }: { status: Status | null }) {
       <Panel className="flex w-80 shrink-0 flex-col gap-4 overflow-y-auto p-4">
         <div className="flex items-center justify-between">
           <h2 className="font-semibold">Canvas</h2>
-          <Btn
-            onClick={async () => {
-              await api("POST", "/api/layout/auto");
-              load();
-            }}
-          >
-            Auto-arrange
-          </Btn>
+          <div className="flex gap-1">
+            <Btn onClick={undo} disabled={!undoStack.current.length} title="Undo (Ctrl+Z)">
+              Undo
+            </Btn>
+            <Btn onClick={redo} disabled={!redoStack.current.length} title="Redo (Ctrl+Y / Ctrl+Shift+Z)">
+              Redo
+            </Btn>
+            <Btn
+              onClick={async () => {
+                const before = snapOf(items.map((i) => i.key));
+                await api("POST", "/api/layout/auto");
+                await load();
+                pushUndo(before);
+              }}
+            >
+              Auto-arrange
+            </Btn>
+          </div>
         </div>
         <div className="flex flex-col gap-3">
           {layout?.devices.map((dev) => {
@@ -492,7 +588,11 @@ export default function LayoutView({ status }: { status: Status | null }) {
                   step={step}
                   value={selItem.placement[k]}
                   onChange={(e) => setPlacement(selItem.key, { ...selItem.placement, [k]: Number(e.target.value) })}
-                  onPointerUp={() => setPlacement(selItem.key, selItem.placement, "now")}
+                  onPointerDown={() => beginGesture(selItem.key)}
+                  onPointerUp={() => {
+                    setPlacement(selItem.key, selItem.placement, "now");
+                    endGesture();
+                  }}
                 />
               </label>
             ))}
@@ -514,7 +614,11 @@ export default function LayoutView({ status }: { status: Status | null }) {
                   step={0.05}
                   value={selItem.placement[k]}
                   onChange={(e) => setScale(selItem, k, Number(e.target.value))}
-                  onPointerUp={() => setPlacement(selItem.key, selItem.placement, "now")}
+                  onPointerDown={() => beginGesture(selItem.key)}
+                  onPointerUp={() => {
+                    setPlacement(selItem.key, selItem.placement, "now");
+                    endGesture();
+                  }}
                 />
               </label>
             ))}
@@ -522,19 +626,19 @@ export default function LayoutView({ status }: { status: Status | null }) {
               Lock aspect ratio <Switch on={lockAspect} onChange={setLockAspect} label="Lock aspect ratio" />
             </span>
             <div className="flex flex-wrap gap-2">
-              <Btn onClick={() => setPlacement(selItem.key, { ...selItem.placement, rotation: (selItem.placement.rotation + 90) % 360 }, "now")}>
+              <Btn onClick={() => applyPlacement(selItem.key, { ...selItem.placement, rotation: (selItem.placement.rotation + 90) % 360 })}>
                 Rotate 90°
               </Btn>
               <Btn
                 onClick={() => {
                   const s = Math.max(selItem.placement.scale_x, selItem.placement.scale_y);
-                  setPlacement(selItem.key, { ...selItem.placement, scale_x: s, scale_y: s }, "now");
+                  applyPlacement(selItem.key, { ...selItem.placement, scale_x: s, scale_y: s });
                 }}
                 title="Make X and Y scale equal"
               >
                 Even out
               </Btn>
-              <Btn onClick={() => setPlacement(selItem.key, { ...selItem.placement, scale_x: 1, scale_y: 1, rotation: 0 }, "now")}>Reset</Btn>
+              <Btn onClick={() => applyPlacement(selItem.key, { ...selItem.placement, scale_x: 1, scale_y: 1, rotation: 0 })}>Reset</Btn>
             </div>
           </div>
         )}

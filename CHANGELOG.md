@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Layout: Undo / Redo buttons and Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z for moves, rotation, scaling,
+  the quick buttons and Auto-arrange.
+- Layout: the selected device is drawn on top, so it can be moved, scaled and rotated even
+  where other devices overlap it.
+- Studio: a Name field sets the preset's display name (`meta.name` in the code) and updates
+  the preset menu right away. Validate reads the name from the code, and gives a new, unsaved
+  preset a matching file name.
+
 ## 0.1.0 (first public release)
 
 ### Lighting engine

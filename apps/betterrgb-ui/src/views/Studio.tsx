@@ -51,6 +51,9 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
   const [report, setReport] = useState<ValidationReport | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  /** Display name (meta.name). Editing it rewrites meta.name in the code. */
+  const [name, setName] = useState("");
+  const nameFocused = useRef(false);
   const paramsRef = useRef<Params>({});
   const compiledOk = compile?.ok === true;
 
@@ -68,10 +71,14 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
       if (r.ok) {
         paramsRef.current = r.params;
         setParams(r.params);
+        // Follow edits to meta.name in the code, unless the user is typing in the name field.
+        if (!nameFocused.current) setName(r.meta.name);
       }
       if (r.logs.length) setLogs((l) => [...l, ...r.logs].slice(-50));
+      return r;
     } catch (e) {
       setCompile({ ok: false, error: { kind: "syntax", message: String(e) }, logs: [] });
+      return null;
     }
   }, []);
 
@@ -232,10 +239,28 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
     refreshStatus();
   };
 
+  /** Rewrites meta.name in the code; the compile that follows updates the preview and menu. */
+  const onName = (v: string) => {
+    setName(v);
+    const v2 = v.trim();
+    const vw = view.current;
+    if (!v2 || !vw) return;
+    const edit = metaNameEdit(vw.state.doc.toString(), v2);
+    if (edit) vw.dispatch({ changes: edit });
+  };
+
   const validate = async () => {
     setReport(null);
+    const src = source();
+    // Pick up the name from the code; a new, unsaved preset also takes its file name from it.
+    const c = await runCompile(src);
+    if (c?.ok) {
+      setName(c.meta.name);
+      const slug = slugify(c.meta.name);
+      if (slug && !presets.some((p) => p.id === id) && slug !== id) setId(uniqueId(slug));
+    }
     try {
-      setReport(await api<ValidationReport>("POST", "/api/studio/validate", { id, source: source() }));
+      setReport(await api<ValidationReport>("POST", "/api/studio/validate", { id, source: src }));
     } catch (e) {
       say(String(e));
     }
@@ -277,13 +302,30 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
             <option value="">Open preset…</option>
             {presets.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.name}
+                {p.id === id && name.trim() ? name.trim() : p.name}
               </option>
             ))}
           </select>
           <Btn onClick={newFromTemplate}>
             <Icon name="plus" className="h-4 w-4" /> New
           </Btn>
+          <input
+            value={name}
+            maxLength={40}
+            placeholder="Preset name"
+            onChange={(e) => onName(e.target.value)}
+            onFocus={() => (nameFocused.current = true)}
+            onBlur={() => {
+              nameFocused.current = false;
+              if (!name.trim() && compile?.ok) setName(compile.meta.name);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+            }}
+            className="w-48 rounded-lg border border-white/10 bg-ink-800 px-2 py-1.5 text-sm"
+            aria-label="Preset name"
+            title="Display name in the preset menus and gallery (sets meta.name in the code)"
+          />
           <span className="ml-2 text-xs text-slate-400">presets/</span>
           <input
             value={id}
@@ -369,6 +411,45 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
       </div>
     </div>
   );
+}
+
+/** The edit that sets meta.name in a preset source, or null if there is no meta table. */
+function metaNameEdit(src: string, name: string): { from: number; to: number; insert: string } | null {
+  const lit = `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const meta = /\bmeta\s*=\s*\{/.exec(src);
+  if (!meta) return null;
+  const start = meta.index + meta[0].length;
+  // Walk the meta table (skipping strings and comments) looking for its top-level `name = "..."`.
+  const nameRe = /name\s*=\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/y;
+  let depth = 1;
+  for (let i = start; i < src.length && depth > 0; i++) {
+    const c = src[i];
+    if (c === "-" && src[i + 1] === "-") {
+      const nl = src.indexOf("\n", i);
+      i = nl < 0 ? src.length : nl;
+    } else if (c === '"' || c === "'") {
+      for (i++; i < src.length && src[i] !== c && src[i] !== "\n"; i++) if (src[i] === "\\") i++;
+    } else if (c === "{") depth++;
+    else if (c === "}") depth--;
+    else if (depth === 1 && c === "n" && !/[\w.]/.test(src[i - 1] ?? "")) {
+      nameRe.lastIndex = i;
+      const m = nameRe.exec(src);
+      if (m) {
+        const from = i + m[0].length - m[1].length;
+        return { from, to: from + m[1].length, insert: lit };
+      }
+    }
+  }
+  return { from: start, to: start, insert: ` name = ${lit},` };
+}
+
+function slugify(s: string) {
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48)
+    .replace(/-+$/, "");
 }
 
 function aiPrompt(spec: string, template: string, categories: string[]) {
