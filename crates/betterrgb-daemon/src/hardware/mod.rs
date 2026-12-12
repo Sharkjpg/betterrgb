@@ -5,6 +5,7 @@ pub mod composite;
 pub mod mock;
 pub mod native;
 pub mod openrgb;
+pub mod openrgb_mgr;
 
 use crate::model::DeviceInfo;
 use serde::Serialize;

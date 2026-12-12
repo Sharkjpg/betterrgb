@@ -3,10 +3,10 @@
 //! sending closures through an [`EngineHandle`].
 //!
 //! Frame scheduling
-//! * Each device has its own frame-rate cap (60 FPS USB/ARGB, 15 FPS SMBus/I2C by default,
+//! * Each device has its own frame-rate cap (OpenRGB: 30 FPS USB/ARGB, 15 FPS SMBus/I2C by default,
 //!   user-adjustable 1-60) and its own "next due" time. The thread sleeps until the earliest
 //!   due time, so there is no busy loop and no fixed global tick.
-//! * Only devices that are due are evaluated, so a 15 FPS GPU costs a quarter of a 60 FPS fan.
+//! * Only devices that are due are evaluated, so a 15 FPS GPU costs half of a 30 FPS fan.
 //! * Dirty-frame skipping: a frame identical to the last one sent to a device is not sent.
 //! * Idle back-off: if a device's output has not changed for 2 s (static preset, paused
 //!   animation), it is evaluated at 4 FPS until it changes again.
