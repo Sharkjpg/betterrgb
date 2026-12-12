@@ -35,6 +35,13 @@ UI starts the daemon if it is not running.
 - **Canvas mapper** turns each device's LED layout (ring, strip, matrix, from the
   backend) into canvas coordinates with its placement (translate, rotate, scale), then
   normalizes to 0..1. Effects only see `(x, y)`.
+- **Static sleep**: when every device is idle and the preset has no `update` hook, the
+  engine renders it at two far-away times; if the picture is unchanged, it stops rendering
+  entirely (no 4 FPS checks) until a preset, parameter, layout, brightness, trigger or device
+  change wakes it.
+- **Native HID**: `CompositeBackend` merges OpenRGB's devices with devices BetterRGB drives
+  itself (`hardware/native`, currently the Redragon K686 Pro on Windows). Each native device
+  has a writer thread that takes the newest frame and repeats it as a keepalive.
 - **Scheduler**: every device has its own next-due time. The cap comes from its bus
   (USB 60, SMBus/I2C 15, network 30) unless set by the user. A frame identical to the last
   one sent is skipped; after 2 s of identical frames the device is checked at 4 FPS.

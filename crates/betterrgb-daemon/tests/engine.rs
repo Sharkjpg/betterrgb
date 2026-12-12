@@ -81,9 +81,11 @@ fn skips_unchanged_frames_and_backs_off_when_idle() {
     run_for(&mut e, t0, 0, 10_000);
     let s = stats(&e, "mock:keyboard");
     assert_eq!(s.frames_sent, 1, "a static preset is sent once");
-    // 2 s at 60 FPS before the idle timer kicks in, then 4 FPS: ~152 evaluations instead of 600.
+    // 2 s at 60 FPS until the idle timer kicks in; then the preset is found to be static and
+    // rendering stops: ~121 evaluations instead of 600.
     let evals = s.frames_sent + s.frames_skipped;
-    assert!((140..=165).contains(&evals), "{evals} evaluations in 10 s");
+    assert!((115..=130).contains(&evals), "{evals} evaluations in 10 s");
+    assert!(e.is_asleep());
     // Frame content arrived at the (mock) hardware.
     let idx = e.backend().devices().iter().position(|d| d.key == "mock:keyboard").unwrap();
     let frame = e.backend().last_frame(idx).unwrap();
@@ -159,6 +161,55 @@ fn runtime_errors_back_off_and_recover() {
 }
 
 #[test]
+fn test_pattern_checks_channels_then_idles_on_layout() {
+    let dir = temp_presets(&[("test-pattern", include_str!("../../../presets/test-pattern.lua"))]);
+    let mut e = engine("test-pattern", &dir);
+    let start = Instant::now();
+    for (t, rgb) in [(0, [255, 0, 0]), (1000, [0, 255, 0]), (2000, [0, 0, 255])] {
+        run_for(&mut e, start, t, t + 1000);
+        for i in 0..e.backend().devices().len() {
+            assert!(e.backend().last_frame(i).unwrap().chunks_exact(3).all(|c| c == rgb), "device {i} at {t} ms");
+        }
+    }
+    run_for(&mut e, start, 3000, 8000);
+    let mut positions = e.led_positions().iter();
+    for (i, device) in e.backend().devices().iter().enumerate() {
+        assert_eq!(stats(&e, &device.key).frames_sent, 4);
+        for c in e.backend().last_frame(i).unwrap().chunks_exact(3) {
+            let &(x, y) = positions.next().unwrap();
+            assert!(c[0].abs_diff((255.0 * x) as u8) <= 1 && c[1].abs_diff((255.0 * y) as u8) <= 1);
+            assert_eq!(c[2], 38);
+        }
+    }
+}
+
+#[test]
+fn test_pattern_preview_uses_render_time_not_view_open_time() {
+    let dir = temp_presets(&[("test-pattern", include_str!("../../../presets/test-pattern.lua"))]);
+    let mut e = engine("test-pattern", &dir);
+    e.tick(Instant::now() + Duration::from_millis(1500));
+    let frame = e.frame_json();
+    let t = frame["preset_time"].as_f64().expect("render timestamp");
+    assert!((1.5..2.0).contains(&t));
+    let preview = e.previews_json(Some(vec!["test-pattern".into()]), 2, 2, t);
+    assert_eq!(preview["frames"]["test-pattern"], "AP8AAP8AAP8AAP8A");
+}
+
+#[test]
+fn test_pattern_switching_back_to_check_restarts_red() {
+    let dir = temp_presets(&[("test-pattern", include_str!("../../../presets/test-pattern.lua"))]);
+    let mut e = engine("test-pattern", &dir);
+    let start = Instant::now();
+    let modes = |mode| serde_json::from_value(json!({ "mode": mode })).unwrap();
+    e.set_params(&modes("White")).unwrap();
+    e.tick(start + Duration::from_secs(5));
+    assert_eq!(&e.backend().last_frame(0).unwrap()[..3], &[255, 255, 255]);
+    e.set_params(&modes("RGB check + XY")).unwrap();
+    e.tick(start + Duration::from_millis(5100));
+    assert_eq!(&e.backend().last_frame(0).unwrap()[..3], &[255, 0, 0]);
+}
+
+#[test]
 fn layout_positions_are_normalized() {
     let dir = temp_presets(&[("moving", MOVING)]);
     let mut e = engine("moving", &dir);
@@ -168,7 +219,204 @@ fn layout_positions_are_normalized() {
     assert!(pos.iter().all(|&(x, y)| (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)));
     // Moving a device on the canvas moves its LEDs.
     let before: Vec<_> = pos[..16].to_vec();
-    e.update_device("mock:front-fan-1", &json!({ "placement": { "x": 100, "y": 100, "rotation": 45, "scale": 1.5 } })).unwrap();
+    e.update_device("mock:front-fan-1", &json!({ "placement": { "x": 100, "y": 100, "rotation": 45, "scale_x": 1.5, "scale_y": 0.5 } })).unwrap();
     let after = &e.led_positions()[..16];
     assert_ne!(before, after);
+}
+
+fn hub_engine(dir: &PathBuf) -> Engine {
+    let cfg = Config { backend: BackendKind::Mock, mock_profile: "hub".into(), active_preset: "moving".into(), ..Default::default() };
+    Engine::new(cfg, EngineOptions { config_path: None, presets_dir: dir.clone(), force_fps: None }).unwrap()
+}
+
+#[test]
+fn hub_channels_are_separate_layout_items() {
+    let dir = temp_presets(&[("moving", MOVING)]);
+    let mut e = hub_engine(&dir);
+    e.tick(Instant::now());
+    let l = e.layout_json();
+    let items = l["items"].as_array().unwrap();
+    let hub: Vec<_> = items.iter().filter(|i| i["device_key"] == "mock:argb-hub").collect();
+    assert_eq!(hub.len(), 6, "one item per connected channel, empty channel skipped");
+    assert_eq!(hub[0]["key"], "mock:argb-hub/channel-a1");
+    assert_eq!(hub[4]["offset"], 62, "B1 starts after 3x8 + 38 LEDs");
+    assert_eq!(items.iter().filter(|i| i["device_key"] == "mock:gpu-bar").count(), 1, "single-zone devices stay whole");
+
+    // Moving one channel moves only its LEDs.
+    let before = e.led_positions().to_vec();
+    e.update_device("mock:argb-hub", &json!({ "zones": { "Channel B2": { "placement": { "x": 900, "y": 300, "rotation": 90, "scale_x": 2, "scale_y": 1 } } } })).unwrap();
+    let after = e.led_positions().to_vec();
+    assert_eq!(before[..102], after[..102], "other channels did not move");
+    assert_ne!(before[102..142], after[102..142]);
+    assert!(after[102..142].iter().all(|p| (p.0 - 0.9).abs() < 1e-3), "B2 is vertical at x = 900");
+
+    // A channel can be drawn as a fan ring, and renamed.
+    e.update_device("mock:argb-hub", &json!({ "zones": { "Channel A1": { "shape": "ring", "name": "Front top fan" } } })).unwrap();
+    let l = e.layout_json();
+    let a1 = l["items"].as_array().unwrap().iter().find(|i| i["key"] == "mock:argb-hub/channel-a1").unwrap().clone();
+    assert_eq!(a1["shape"], "ring");
+    assert_eq!(a1["name"], "Front top fan");
+    assert_eq!(a1["kind"], "fan");
+
+    // Unsplitting brings back a single item for the whole hub.
+    e.update_device("mock:argb-hub", &json!({ "split": false })).unwrap();
+    let l = e.layout_json();
+    assert_eq!(l["items"].as_array().unwrap().iter().filter(|i| i["device_key"] == "mock:argb-hub").count(), 1);
+    assert!(e.update_device("mock:argb-hub", &json!({ "zones": { "Nope": { "shape": "ring" } } })).is_err());
+}
+
+
+const STATIC_RED: &str = r#"return {
+  meta = { name = "Red", category = "Solid", tags = {}, author = "test" },
+  controls = {},
+  render = function(x, y, t) return 1, 0, 0 end,
+}"#;
+
+/// Same picture every frame, but with simulation state: never put to sleep.
+const STATIC_WITH_UPDATE: &str = r#"return {
+  meta = { name = "Stateful", category = "Solid", tags = {}, author = "test" },
+  controls = {},
+  update = function(t, dt, p, s) end,
+  render = function(x, y, t) return 0, 0, 1 end,
+}"#;
+
+fn evals(e: &Engine, key: &str) -> u64 {
+    let s = stats(e, key);
+    s.frames_sent + s.frames_skipped
+}
+
+#[test]
+fn static_presets_sleep_until_something_changes() {
+    let dir = temp_presets(&[("white", STATIC_WHITE), ("moving", MOVING), ("stateful", STATIC_WITH_UPDATE)]);
+    let mut e = engine("white", &dir);
+    let t0 = Instant::now();
+    run_for(&mut e, t0, 0, 3000);
+    assert!(e.is_asleep(), "static preset sleeps after the idle period");
+    assert_eq!(e.status_json()["sleeping"], true);
+    let before = evals(&e, "mock:keyboard");
+    run_for(&mut e, t0, 3000, 13_000);
+    assert_eq!(evals(&e, "mock:keyboard"), before, "nothing is rendered while asleep");
+
+    // A change wakes it, the new frame is sent, and it falls asleep again.
+    e.settings(&json!({ "brightness": 50 })).unwrap();
+    assert!(!e.is_asleep());
+    run_for(&mut e, t0, 13_000, 13_100);
+    let idx = e.backend().devices().iter().position(|d| d.key == "mock:keyboard").unwrap();
+    assert!(e.backend().last_frame(idx).unwrap().iter().all(|&b| (126..=129).contains(&b)));
+    run_for(&mut e, t0, 13_100, 16_000);
+    assert!(e.is_asleep());
+
+    // Animated and stateful presets never sleep.
+    e.activate("moving", None).unwrap();
+    run_for(&mut e, t0, 16_000, 20_000);
+    assert!(!e.is_asleep());
+    e.activate("stateful", None).unwrap();
+    run_for(&mut e, t0, 20_000, 24_000);
+    assert!(!e.is_asleep());
+    let a = evals(&e, "mock:keyboard");
+    run_for(&mut e, t0, 24_000, 25_000);
+    let per_s = evals(&e, "mock:keyboard") - a;
+    assert!((3..=5).contains(&per_s), "stateful static preset stays on the 4 FPS idle check ({per_s}/s)");
+}
+
+#[test]
+fn identify_lights_one_channel_and_blacks_out_the_rest() {
+    let dir = temp_presets(&[("moving", MOVING)]);
+    let mut e = hub_engine(&dir);
+    let t0 = Instant::now();
+    run_for(&mut e, t0, 0, 200);
+    assert!(e.identify("mock:argb-hub", Some("Channel A4"), None).is_err(), "empty channel");
+    assert!(e.identify("nope", None, None).is_err());
+    e.identify("mock:argb-hub", Some("Channel B1"), Some(2.0)).unwrap();
+    run_for(&mut e, t0, 200, 400);
+    let hub = e.backend().last_frame(0).unwrap().to_vec();
+    // B1 = LEDs 62..102: first green, last red, the rest white; everything else dark.
+    assert_eq!(&hub[62 * 3..63 * 3], &[0, 255, 0]);
+    assert_eq!(&hub[101 * 3..102 * 3], &[255, 0, 0]);
+    assert!(hub[63 * 3..101 * 3].chunks_exact(3).all(|c| c[0] > 80 && c[0] == c[1] && c[1] == c[2]));
+    assert!(hub[..62 * 3].iter().chain(&hub[102 * 3..]).all(|&b| b == 0));
+    assert!(e.backend().last_frame(1).unwrap().iter().all(|&b| b == 0), "GPU is dark");
+    assert_eq!(e.status_json()["identify"]["zone"], "Channel B1");
+    // After it ends, the preset is back.
+    e.stop_identify();
+    run_for(&mut e, t0, 400, 600);
+    assert!(e.status_json()["identify"].is_null());
+    assert!(e.backend().last_frame(1).unwrap().iter().any(|&b| b != 0));
+}
+
+#[test]
+fn identify_times_out() {
+    let dir = temp_presets(&[("white", STATIC_WHITE)]);
+    let mut e = engine("white", &dir);
+    let t0 = Instant::now();
+    e.tick(t0);
+    e.identify("mock:gpu-bar", None, Some(1.0)).unwrap();
+    run_for(&mut e, t0, 1, 500);
+    let fan = e.backend().devices().iter().position(|d| d.key == "mock:front-fan-1").unwrap();
+    assert!(e.backend().last_frame(fan).unwrap().iter().all(|&b| b == 0));
+    run_for(&mut e, t0, 500, 1600);
+    assert!(e.status_json()["identify"].is_null());
+    assert!(e.backend().last_frame(fan).unwrap().iter().all(|&b| b == 255));
+}
+
+#[test]
+fn color_order_is_applied_per_channel_on_the_wire_only() {
+    let dir = temp_presets(&[("red", STATIC_RED)]);
+    let cfg = Config { backend: BackendKind::Mock, mock_profile: "hub".into(), active_preset: "red".into(), ..Default::default() };
+    let mut e = Engine::new(cfg, EngineOptions { config_path: None, presets_dir: dir.clone(), force_fps: None }).unwrap();
+    let t0 = Instant::now();
+    run_for(&mut e, t0, 0, 3000);
+    e.update_device("mock:argb-hub", &json!({ "zones": { "Channel A1": { "color_order": "GRB" } } })).unwrap();
+    run_for(&mut e, t0, 3000, 3100);
+    let hub = e.backend().last_frame(0).unwrap();
+    assert!(hub[..8 * 3].chunks_exact(3).all(|c| c == [0, 255, 0]), "GRB channel receives green-first bytes");
+    assert!(hub[8 * 3..].chunks_exact(3).all(|c| c == [255, 0, 0]), "other channels unchanged");
+    // The UI preview still shows the intended color.
+    let colors = e.frame_json()["colors"].as_str().unwrap().to_string();
+    assert!(colors.starts_with("/wAA"), "preview frame starts with red: {}", &colors[..8]);
+    let dev = &e.devices_json()[0];
+    assert_eq!(dev["zones"][0]["color_order"], "GRB");
+    assert!(e.update_device("mock:argb-hub", &json!({ "zones": { "Channel A1": { "color_order": "XYZ" } } })).is_err());
+    // Back to RGB.
+    e.update_device("mock:argb-hub", &json!({ "zones": { "Channel A1": { "color_order": null } } })).unwrap();
+    run_for(&mut e, t0, 3100, 3200);
+    assert!(e.backend().last_frame(0).unwrap()[..8 * 3].chunks_exact(3).all(|c| c == [255, 0, 0]));
+}
+
+#[test]
+fn reversing_a_channel_flips_its_led_positions() {
+    let dir = temp_presets(&[("moving", MOVING)]);
+    let mut e = hub_engine(&dir);
+    e.tick(Instant::now());
+    let rev = |e: &mut Engine, on: bool| {
+        e.update_device("mock:argb-hub", &json!({ "zones": { "Channel A8": { "reverse": on } } })).unwrap();
+        e.led_positions()[24..62].to_vec()
+    };
+    let fwd = rev(&mut e, false);
+    let mut expect = fwd.clone();
+    expect.reverse();
+    assert_eq!(rev(&mut e, true), expect);
+    let l = e.layout_json();
+    let a8 = l["items"].as_array().unwrap().iter().find(|i| i["zone"] == "Channel A8").unwrap().clone();
+    assert_eq!(a8["reverse"], true);
+    // Also works when the hub is placed as one device.
+    e.update_device("mock:argb-hub", &json!({ "split": false })).unwrap();
+    let fwd = rev(&mut e, false);
+    let mut expect = fwd.clone();
+    expect.reverse();
+    assert_eq!(rev(&mut e, true), expect);
+}
+
+#[test]
+fn resync_resends_every_device() {
+    let dir = temp_presets(&[("white", STATIC_WHITE)]);
+    let mut e = engine("white", &dir);
+    let t0 = Instant::now();
+    run_for(&mut e, t0, 0, 3000);
+    assert!(e.is_asleep());
+    let sent = stats(&e, "mock:keyboard").frames_sent;
+    let r = e.resync().unwrap();
+    assert!(r["message"].as_str().unwrap().contains("nothing to re-apply"));
+    run_for(&mut e, t0, 3000, 3100);
+    assert_eq!(stats(&e, "mock:keyboard").frames_sent, sent + 1, "the unchanged frame is sent again");
 }

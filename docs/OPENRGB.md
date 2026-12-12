@@ -26,6 +26,15 @@ Set another path or port in the Devices view, or in `config.json`:
              "executable": "", "stop_on_exit": true }
 ```
 
+## Starting the server manually
+
+Auto-start runs once, when the daemon first fails to connect. If OpenRGB was closed later,
+auto-start is off, or detection failed, press **Start OpenRGB** in the Devices view (or run
+`betterrgb-cli start-openrgb`, or `POST /api/openrgb/start`). It starts
+`openrgb --server --server-port <port>` with the same path rules as auto-start and reconnects
+right away. It does nothing if BetterRGB is already connected, and it only works when the
+host is this machine (`127.0.0.1`, `localhost` or `::1`).
+
 ## Running the server yourself
 
 - Start it at login with `openrgb --server --startminimized` (or in OpenRGB's GUI:
@@ -64,3 +73,43 @@ Set another path or port in the Devices view, or in `config.json`:
 - Re-enumerates devices when OpenRGB reports a device list change, reconnects with
   back-off if the server goes away, and disables a device after 30 consecutive errors.
 - Never changes OpenRGB profiles, sizes zones or writes to device flash.
+- **Resync hardware** (Devices view, `betterrgb-cli resync`, `POST /api/resync`) re-applies
+  direct mode on every device and re-sends the current lighting, for when another RGB program
+  took a device over.
+
+## Channel calibration
+
+Each channel (zone) has wiring settings, in the Devices view under *Channels & wiring* and in
+the Layout view for the selected item:
+
+- **Identify** lights only that channel for 6 s, first LED green, last LED red, the rest
+  pulsing white, and blacks out everything else. Use it to find which fan or strip a channel
+  is, and to compare its direction with the canvas (the selected item's first LED has a green
+  ring there).
+- **Reverse** flips the LED order of a strip or fan ring that is wired the other way round,
+  without rotating its placement.
+- **Order** picks the byte order the hardware expects. If red shows as green, the channel is
+  most likely `GRB`. Only the bytes on the wire change; previews keep the intended colors.
+
+Settings are stored per zone in `config.json` (`"reverse": true`, `"color_order": "GRB"`).
+CLI: `betterrgb-cli identify <device-key> [zone]`,
+`betterrgb-cli device <key> --zone "Channel A1" --reverse --color-order GRB`.
+
+## Native keyboard driver: Redragon K686 Pro
+
+Released OpenRGB builds (0.9 and older) do not detect the Redragon K686 Pro / Eisa Pro
+(Sinowealth USB `258a:010c`). On Windows BetterRGB drives it directly next to OpenRGB, with no
+extra install and no admin rights:
+
+- Detection asks the keyboard for its model id (byte 13 of feature report 0x06); only id
+  0x20/0x05 (K686 Pro) is driven. Other keyboards sharing that USB id are left alone.
+- Frames are 520-byte feature reports (`06 08 00 00 01 00 7A 01`, then R,G,B per key) sent by a
+  small writer thread, so a write (~11.5 ms on the wire) never stalls other devices. Default
+  cap 30 FPS. The keyboard leaves direct mode after about a second without a frame, so the last
+  frame is repeated every 500 ms; when BetterRGB exits, the keyboard returns to its own effect.
+- Key positions and LED indices come from the manufacturer's `Dev/kb/KB.ini`, so effects
+  follow the real key layout (the volume knob is placed top right).
+- Close the Redragon software (`OemDrv.exe`) while BetterRGB runs, or both will fight over the
+  lighting. If a newer OpenRGB also detects the keyboard, BetterRGB hides OpenRGB's copy.
+- Turn it off with the *Native keyboard drivers* switch in Devices (`"native_hid": false`).
+- Linux/macOS: not implemented natively; OpenRGB development builds support this keyboard.

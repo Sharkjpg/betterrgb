@@ -40,6 +40,12 @@ export interface Status {
   version: string;
   backend: { id: string; status: BackendStatus };
   paused: boolean;
+  /** A static preset was detected and rendering is stopped until something changes. */
+  sleeping: boolean;
+  /** Identify highlight in progress. */
+  identify: { device: string; zone: string | null } | null;
+  /** Native USB HID drivers (Redragon K686 Pro) run next to OpenRGB. */
+  native_hid: boolean;
   brightness: number;
   active: { id: string; name: string; revision: number; params: Params; controls: Control[] } | null;
   active_error: PresetError | null;
@@ -62,7 +68,26 @@ export interface Placement {
   x: number;
   y: number;
   rotation: number;
-  scale: number;
+  /** Stretch along the item's own X axis (along a strip). */
+  scale_x: number;
+  /** Stretch along the item's own Y axis. */
+  scale_y: number;
+}
+
+export type ZoneShapeName = "single" | "linear" | "ring" | "matrix" | "positions";
+export type ShapeChoice = "linear" | "ring" | "single";
+export type ColorOrder = "RGB" | "RBG" | "GRB" | "GBR" | "BRG" | "BGR";
+export const COLOR_ORDERS: ColorOrder[] = ["RGB", "GRB", "BRG", "RBG", "GBR", "BGR"];
+
+/** A zone (channel) with its wiring settings. */
+export interface ZoneInfo {
+  name: string;
+  display_name: string | null;
+  count: number;
+  /** False for keyboard matrices, where reversing makes no sense. */
+  reversible: boolean;
+  reverse: boolean;
+  color_order: ColorOrder;
 }
 
 export interface Device {
@@ -75,15 +100,41 @@ export interface Device {
   bus_label: string;
   location: string;
   led_count: number;
-  zones: { name: string; count: number }[];
+  zones: ZoneInfo[];
+  /** Driven by BetterRGB's own USB HID driver instead of OpenRGB. */
+  native: boolean;
   enabled: boolean;
   brightness: number;
   fps_cap: number;
   fps_auto: boolean;
   fps_default: number;
   placement: Placement | null;
+  split: boolean;
   offset: number;
   stats: { fps: number; sent: number; skipped: number; errors: number; last_error: string | null; idle: boolean };
+}
+
+/** Something placed on the canvas: a whole device, or one channel/zone of a split device. */
+export interface LayoutItem {
+  key: string;
+  device_key: string;
+  device_name: string;
+  /** Zone name when the item is one zone of a split device. */
+  zone: string | null;
+  /** Custom display name of the zone, if set. */
+  zone_name: string | null;
+  name: string;
+  kind: string;
+  shape: ZoneShapeName | null;
+  shape_override: ShapeChoice | null;
+  /** Zones this item covers (exactly one for a split channel). */
+  zones: ZoneInfo[];
+  enabled: boolean;
+  placement: Placement;
+  bounds: [number, number];
+  /** Index of the item's first LED in the frame. */
+  offset: number;
+  leds: [number, number][];
 }
 
 export interface LayoutDevice {
@@ -91,15 +142,16 @@ export interface LayoutDevice {
   name: string;
   kind: string;
   enabled: boolean;
-  placement: Placement;
-  bounds: [number, number];
-  offset: number;
-  leds: [number, number][];
+  split: boolean;
+  split_auto: boolean;
+  /** Zones with LEDs; devices with more than one can be split. */
+  zones: number;
 }
 
 export interface Layout {
   canvas: { width: number; height: number };
   devices: LayoutDevice[];
+  items: LayoutItem[];
 }
 
 export interface BenchResult {
@@ -185,6 +237,14 @@ export function paintRgb(canvas: HTMLCanvasElement, rgb: Uint8Array, w: number, 
   }
   ctx.putImageData(img, 0, 0);
 }
+
+/** Lights only this device (or one zone of it) for a few seconds: first LED green, last red. */
+export const identify = (device: string, zone: string | null, seconds = 6) =>
+  api("POST", "/api/identify", { device, zone, seconds });
+
+/** Patches one zone's settings (reverse, color order, name, shape, placement). */
+export const patchZone = (device: string, zone: string, body: Record<string, unknown>) =>
+  api("PATCH", `/api/devices/${encodeURIComponent(device)}`, { zones: { [zone]: body } });
 
 export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms: number) {
   let t: ReturnType<typeof setTimeout> | undefined;

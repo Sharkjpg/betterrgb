@@ -12,8 +12,14 @@ background.
   effects flow across the whole PC instead of playing per device.
 - **Presets are single Lua files** with typed controls, hot-reloaded from a folder and
   sandboxed. 25 ship with the app. See [PRESET_AUTHORING.md](PRESET_AUTHORING.md).
+- **Calibration:** identify any device or channel (it lights alone, first LED green, last
+  red), reverse backwards strips and fan rings, fix GRB/BRG color order per channel, and resync
+  after another RGB app interferes.
+- **Native Redragon K686 Pro driver** (Windows), next to OpenRGB, for the keyboard released
+  OpenRGB builds do not detect. See [docs/OPENRGB.md](docs/OPENRGB.md).
 - **Kind to hardware:** per-device frame-rate caps (USB/ARGB 60 FPS, SMBus/I2C 15 FPS by
-  default), unchanged frames are not re-sent, idle devices drop to a slow refresh.
+  default), unchanged frames are not re-sent, idle devices drop to a slow refresh, and static
+  presets stop rendering completely until something changes.
 - No accounts, ads or telemetry. The daemon listens only on 127.0.0.1 with a per-run token.
 
 ## Quick start

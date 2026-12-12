@@ -275,6 +275,17 @@ fn route(m: &Method, segs: &[&str], qs: &[(String, String)], body: Value, e: &En
             json!({ "template": betterrgb_presets::PRESET_TEMPLATE, "spec": betterrgb_presets::AUTHORING_SPEC, "categories": betterrgb_presets::CATEGORIES }),
         ),
         (Post, ["api", "settings"]) => ok_or(e.call(move |e| e.settings(&body))),
+        (Post, ["api", "openrgb", "start"]) => ok_or(e.call(|e| e.start_server())),
+        (Post, ["api", "resync"]) => ok_or(e.call(|e| e.resync())),
+        (Post, ["api", "identify"]) => {
+            let Some(key) = body.get("device").and_then(|s| s.as_str()).map(|s| s.to_string()) else {
+                return (400, err("body must be {\"device\": \"key\", \"zone\": \"name\" (optional), \"seconds\": 6 (optional)}"));
+            };
+            let zone = body.get("zone").and_then(|s| s.as_str()).map(|s| s.to_string());
+            let secs = body.get("seconds").and_then(|v| v.as_f64());
+            ok_or(e.call(move |e| e.identify(&key, zone.as_deref(), secs)))
+        }
+        (Delete, ["api", "identify"]) | (Post, ["api", "identify", "stop"]) => some(e.call(|e| e.stop_identify())),
         (Post, ["api", "shutdown"]) => {
             e.send(|e| e.request_shutdown());
             (200, json!({ "ok": true }))
