@@ -420,3 +420,40 @@ fn resync_resends_every_device() {
     run_for(&mut e, t0, 3000, 3100);
     assert_eq!(stats(&e, "mock:keyboard").frames_sent, sent + 1, "the unchanged frame is sent again");
 }
+
+#[test]
+fn static_gpu_lighting_sends_one_frame_per_change() {
+    let dir = temp_presets(&[("moving", MOVING), ("moving2", MOVING)]);
+    let mut e = engine("moving", &dir);
+    e.settings(&json!({ "static_gpu": true })).unwrap();
+    let t0 = Instant::now();
+    run_for(&mut e, t0, 0, 3000);
+    let gpu = stats(&e, "mock:gpu-bar").frames_sent;
+    // One frame, taken 1 s into the preset (after fade-ins), then nothing.
+    assert_eq!(gpu, 1, "GPU sent {gpu} frames before holding");
+    let fan = stats(&e, "mock:front-fan-1").frames_sent;
+    run_for(&mut e, t0, 3000, 6000);
+    assert_eq!(stats(&e, "mock:gpu-bar").frames_sent, gpu, "a held GPU gets nothing");
+    let fan_more = stats(&e, "mock:front-fan-1").frames_sent - fan;
+    assert!(fan_more >= 170, "other devices keep animating ({fan_more} frames in 3 s)");
+    assert!(e.devices_json().as_array().unwrap().iter().any(|d| d["key"] == "mock:gpu-bar" && d["stats"]["held"] == true));
+
+    // Switching presets: exactly one new frame.
+    e.activate("moving2", None).unwrap();
+    run_for(&mut e, t0, 6000, 9000);
+    assert_eq!(stats(&e, "mock:gpu-bar").frames_sent, gpu + 1, "one frame per preset switch");
+    // Brightness change: one frame.
+    e.settings(&json!({ "brightness": 50 })).unwrap();
+    run_for(&mut e, t0, 9000, 10_000);
+    assert_eq!(stats(&e, "mock:gpu-bar").frames_sent, gpu + 2);
+    // A canvas click is passing animation: the GPU keeps its color.
+    e.trigger(0.5, 0.5).unwrap();
+    run_for(&mut e, t0, 10_000, 11_000);
+    assert_eq!(stats(&e, "mock:gpu-bar").frames_sent, gpu + 2, "trigger does not release a held GPU");
+    // Turning the setting off resumes animation at the GPU's normal cap.
+    e.settings(&json!({ "static_gpu": false })).unwrap();
+    let before = stats(&e, "mock:gpu-bar").frames_sent;
+    run_for(&mut e, t0, 11_000, 13_000);
+    let resumed = stats(&e, "mock:gpu-bar").frames_sent - before;
+    assert!((28..=32).contains(&resumed), "GPU animates again: {resumed} frames in 2 s");
+}

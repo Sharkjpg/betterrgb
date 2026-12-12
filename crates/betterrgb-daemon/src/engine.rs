@@ -25,7 +25,7 @@ use crate::hardware::mock::MockBackend;
 use crate::hardware::native::NativeBackend;
 use crate::hardware::openrgb::OpenRgbSdkBackend;
 use crate::hardware::{HardwareBackend, PollResult};
-use crate::model::DeviceInfo;
+use crate::model::{DeviceInfo, DeviceKind};
 use crate::util::{apply_brightness, base64};
 use betterrgb_presets::{
     LibraryChange, ParamMap, PresetError, PresetInstance, PresetLibrary, PresetModule, PresetRuntime,
@@ -49,6 +49,8 @@ const MAX_CONSECUTIVE_HW_ERRORS: u32 = 30;
 const IDENTIFY_FPS: f64 = 20.0;
 pub const IDENTIFY_DEFAULT_SECS: f64 = 6.0;
 /// Times added to the current preset time when checking whether a preset is static.
+/// Static GPU lighting: how far into a preset the held frame is taken (lets fade-ins finish).
+const HOLD_AFTER: f64 = 1.0;
 const STATIC_PROBES: [f64; 2] = [7.31, 1234.567];
 
 pub type Job = Box<dyn FnOnce(&mut Engine) + Send>;
@@ -108,9 +110,16 @@ struct DeviceSlot {
     has_sent: bool,
     unchanged_since: Option<Instant>,
     stats: DeviceStats,
+    /// Static GPU lighting: this device got its frame and is not rendered until [`Engine::wake`].
+    held: bool,
 }
 
 impl DeviceSlot {
+    /// Gets one frame per change instead of animating (`static_gpu` setting).
+    fn holds(&self, static_gpu: bool) -> bool {
+        static_gpu && self.info.kind == DeviceKind::Gpu
+    }
+
     fn fps_cap(&self, force: Option<u32>) -> u32 {
         force.or(self.settings.fps_cap).unwrap_or(self.info.default_fps()).clamp(1, MAX_FPS)
     }
@@ -341,7 +350,7 @@ impl Engine {
                 return w.min(b);
             }
             for d in &self.devices {
-                if d.settings.enabled {
+                if d.settings.enabled && !d.held {
                     w = w.min(d.next_due);
                 }
             }
@@ -416,7 +425,7 @@ impl Engine {
             .devices
             .iter()
             .enumerate()
-            .filter(|(_, d)| d.settings.enabled && now >= d.next_due && !d.range.is_empty())
+            .filter(|(_, d)| d.settings.enabled && !d.held && now >= d.next_due && !d.range.is_empty())
             .map(|(i, _)| i)
             .collect();
         if due.is_empty() {
@@ -458,6 +467,7 @@ impl Engine {
         self.last_render = now;
 
         let global = self.cfg.brightness.min(100) as u32;
+        let static_gpu = self.cfg.static_gpu;
         for &i in &due {
             let d = &mut self.devices[i];
             let r = d.range.clone();
@@ -472,6 +482,11 @@ impl Engine {
                 c.copy_from_slice(&self.tmp);
             }
             d.apply_orders(&mut self.tmp);
+            if d.holds(static_gpu) && t < HOLD_AFTER {
+                // Static GPU lighting: skip the fade-in, send only the settled frame.
+                d.next_due = now + Duration::from_secs_f64(HOLD_AFTER - t);
+                continue;
+            }
             let cap = d.fps_cap(force);
             let changed = !d.has_sent || d.last_sent != self.tmp;
             if changed {
@@ -500,6 +515,12 @@ impl Engine {
             } else {
                 d.stats.frames_skipped += 1;
                 d.unchanged_since.get_or_insert(now);
+            }
+            if d.holds(static_gpu) && t >= HOLD_AFTER && d.has_sent && d.last_sent == self.tmp {
+                d.held = true;
+                d.stats.fps = 0.0;
+                d.stats.window_start = None;
+                continue;
             }
             match d.stats.window_start {
                 Some(ws) => {
@@ -547,7 +568,7 @@ impl Engine {
     /// Every enabled device with LEDs has shown the same frame for at least [`IDLE_AFTER`].
     fn all_idle(&self, now: Instant) -> bool {
         let mut any = false;
-        for d in self.devices.iter().filter(|d| d.settings.enabled && !d.range.is_empty()) {
+        for d in self.devices.iter().filter(|d| d.settings.enabled && !d.held && !d.range.is_empty()) {
             any = true;
             if !d.unchanged_since.map(|s| now.duration_since(s) >= IDLE_AFTER).unwrap_or(false) {
                 return false;
@@ -585,12 +606,20 @@ impl Engine {
     /// Leaves static sleep and re-evaluates every device now. Call after anything that can
     /// change the picture.
     pub fn wake(&mut self) {
+        self.wake_devices(true);
+    }
+
+    /// `release_held`: held GPUs (static GPU lighting) get a fresh frame too.
+    fn wake_devices(&mut self, release_held: bool) {
         self.asleep = false;
         self.static_checked = false;
         let now = Instant::now();
         for d in &mut self.devices {
             d.unchanged_since = None;
             d.next_due = d.next_due.min(now);
+            if release_held {
+                d.held = false;
+            }
         }
     }
 
@@ -726,6 +755,7 @@ impl Engine {
                 has_sent: false,
                 unchanged_since: None,
                 stats: DeviceStats::default(),
+                held: false,
             });
             offset += n;
         }
@@ -926,6 +956,7 @@ impl Engine {
             "sleeping": self.asleep,
             "identify": self.identify.as_ref().map(|i| json!({ "device": i.device_key, "zone": i.zone })),
             "native_hid": self.cfg.native_hid,
+            "static_gpu": self.cfg.static_gpu,
             "brightness": self.cfg.brightness,
             "active": self.active.as_ref().map(|a| json!({
                 "id": a.id,
@@ -997,6 +1028,7 @@ impl Engine {
                             "errors": d.stats.errors,
                             "last_error": d.stats.last_error,
                             "idle": d.unchanged_since.map(|s| s.elapsed() >= IDLE_AFTER).unwrap_or(false),
+                            "held": d.held,
                         }
                     })
                 })
@@ -1254,7 +1286,8 @@ impl Engine {
         let a = self.active.as_mut().ok_or("no active preset")?;
         let t = a.started.elapsed().as_secs_f64();
         a.instance.trigger(&self.rt, x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), t).map_err(|e| e.to_string())?;
-        self.wake();
+        // A click ripple is a moment of animation: held GPUs keep their color.
+        self.wake_devices(false);
         Ok(())
     }
 
@@ -1298,6 +1331,10 @@ impl Engine {
                 d.has_sent = false;
                 d.next_due = Instant::now();
             }
+            self.wake();
+        }
+        if let Some(s) = v.get("static_gpu").and_then(|b| b.as_bool()) {
+            self.cfg.static_gpu = s;
             self.wake();
         }
         let mut new_backend = false;

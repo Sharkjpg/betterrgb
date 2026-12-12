@@ -29,7 +29,7 @@ Set another path or port in the Devices view, or in `config.json`:
 "openrgb": { "host": "127.0.0.1", "port": 6742, "autostart": true,
              "executable": "", "stop_on_exit": true,
              "managed_config": true, "prune_detectors": true, "network_devices": false,
-             "usb_fps": 30, "smbus_fps": 15 }
+             "usb_fps": 30, "smbus_fps": 15, "gpu_fps": 2 }
 ```
 
 ## Managed config, detector pruning and the hardware check
@@ -115,9 +115,16 @@ host is this machine (`127.0.0.1`, `localhost` or `::1`).
 
 - Puts every device in its "Direct"/custom mode once (`SET_CUSTOM_MODE`) and then streams
   colors with `UPDATE_LEDS`.
-- Frame rate per device: USB/HID 30 FPS, SMBus/I2C 15 FPS by default (`usb_fps`,
-  `smbus_fps`; OpenRGB reports the bus through each device's location string). Change it per
-  device in the Devices view. OpenRGB writes each frame to the device synchronously on its
+- Frame rate per device: USB/HID 30 FPS, SMBus/I2C 15 FPS, GPUs 2 FPS by default (`usb_fps`,
+  `smbus_fps`, `gpu_fps`; OpenRGB reports the bus through each device's location string).
+  Change it per device in the Devices view. GPUs are low because their lighting goes
+  through the graphics driver: on an RX 9070 XT each frame costs OpenRGB ~55 ms of CPU, so
+  15 FPS kept a core 30% busy.
+- **Static GPU lighting** (Devices view switch, `"static_gpu": true` in `config.json`): GPUs
+  get the preset's colors once when you switch presets (taken 1 s in, after fade-ins), and
+  again when brightness, preset parameters or device settings change, then are left alone.
+  Canvas clicks don't refresh them. OpenRGB then idles at its ~2% floor while the other
+  devices keep animating. OpenRGB writes each frame to the device synchronously on its
   SDK thread, so its CPU use scales with frames per second, not with LEDs.
 - Frames that did not change are not sent (checked in the engine and again per device in the
   SDK client). A device whose colors stay the same for two seconds is evaluated at 4 FPS;

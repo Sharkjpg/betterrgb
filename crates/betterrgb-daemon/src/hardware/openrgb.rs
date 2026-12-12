@@ -51,8 +51,12 @@ pub struct OpenRgbConfig {
     pub network_devices: bool,
     /// Default frame-rate cap for USB/HID devices (per-device settings override it).
     pub usb_fps: u32,
-    /// Default frame-rate cap for SMBus/I2C devices (RAM, motherboard, GPU).
+    /// Default frame-rate cap for SMBus/I2C devices (RAM, motherboard).
     pub smbus_fps: u32,
+    /// Default frame-rate cap for GPUs. Their lighting goes through the graphics driver's I2C
+    /// path, which is far slower than a USB write (an RX 9070 XT costs OpenRGB ~55 ms of CPU per
+    /// frame: 15 FPS kept a core 30% busy), so they get a low cap of their own.
+    pub gpu_fps: u32,
 }
 
 impl Default for OpenRgbConfig {
@@ -68,6 +72,7 @@ impl Default for OpenRgbConfig {
             network_devices: false,
             usb_fps: 30,
             smbus_fps: 15,
+            gpu_fps: 2,
         }
     }
 }
@@ -530,6 +535,7 @@ impl OpenRgbSdkBackend {
             conn.send(i, pkt::SET_CUSTOM_MODE, &[])?;
             let mut d = controller_to_device(&c);
             d.default_fps = match d.bus {
+                _ if d.kind == DeviceKind::Gpu => Some(self.cfg.gpu_fps.clamp(1, 60)),
                 Bus::Usb => Some(self.cfg.usb_fps.clamp(1, 60)),
                 Bus::Smbus => Some(self.cfg.smbus_fps.clamp(1, 60)),
                 _ => None,

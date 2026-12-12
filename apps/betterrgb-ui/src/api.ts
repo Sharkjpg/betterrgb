@@ -46,6 +46,8 @@ export interface Status {
   identify: { device: string; zone: string | null } | null;
   /** Native USB HID drivers (Redragon K686 Pro) run next to OpenRGB. */
   native_hid: boolean;
+  /** GPUs get one frame per preset switch / setting change instead of animating. */
+  static_gpu: boolean;
   brightness: number;
   active: { id: string; name: string; revision: number; params: Params; controls: Control[] } | null;
   active_error: PresetError | null;
@@ -111,7 +113,7 @@ export interface Device {
   placement: Placement | null;
   split: boolean;
   offset: number;
-  stats: { fps: number; sent: number; skipped: number; errors: number; last_error: string | null; idle: boolean };
+  stats: { fps: number; sent: number; skipped: number; errors: number; last_error: string | null; idle: boolean; held?: boolean };
 }
 
 /** Something placed on the canvas: a whole device, or one channel/zone of a split device. */

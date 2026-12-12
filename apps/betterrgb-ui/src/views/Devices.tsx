@@ -170,6 +170,13 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
             Native keyboard drivers (Redragon K686 Pro)
           </span>
         )}
+        <span
+          className="flex w-full items-center gap-2 text-xs text-slate-400"
+          title="GPU lighting is the most expensive to update (each frame costs OpenRGB tens of milliseconds of CPU). When on, GPUs get the preset's colors once when you switch presets or change brightness or settings, and stay static instead of animating."
+        >
+          <Switch on={status?.static_gpu ?? false} onChange={(v) => settings({ static_gpu: v })} label="Static GPU lighting" />
+          Static GPU lighting (set once per preset, saves CPU)
+        </span>
       </Panel>
 
       <div className="flex items-baseline justify-between px-1">
@@ -222,7 +229,7 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
                 </span>
               )}
               <span className={`rounded-md px-2 py-0.5 ${d.stats.idle ? "bg-white/5 text-slate-400" : "bg-cyan-400/10 text-cyan-200"}`}>
-                {d.enabled ? `${d.stats.fps.toFixed(0)} FPS${d.stats.idle ? " (idle, unchanged)" : ""}` : "off"}
+                {d.enabled ? (d.stats.held ? "Static (updates on preset change)" : `${d.stats.fps.toFixed(0)} FPS${d.stats.idle ? " (idle, unchanged)" : ""}`) : "off"}
               </span>
               {d.stats.errors > 0 && (
                 <span className="rounded-md bg-rose-500/15 px-2 py-0.5 text-rose-200" title={d.stats.last_error ?? ""}>

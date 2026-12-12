@@ -61,6 +61,10 @@ Measured with `scripts/openrgb_cpu.ps1` (20 s windows; % of one core, machine sh
   | 1.9 (GPU cap 2) | 13.6% |
   | 0 (GPU disabled) | 2.7% (animated), 2.0% (static) |
 
+  Defaults chosen from this: GPUs 2 FPS (`openrgb.gpu_fps`), plus the optional **Static GPU
+  lighting** switch (one GPU frame per preset switch). Measured on the real rig, Ambient Drift,
+  30 s each: GPU 2 FPS default 13.4%; Static GPU lighting on 2.3% (GPU: 0 frames/s, exactly
+  one frame per preset switch; Airgoo, mouse and K686 keep animating at 30 FPS).
   Halving the Airgoo hub's frames (61 -> 31/s) did not change OpenRGB's CPU measurably;
   the GPU frame rate is the lever. Static effects: 1.3% (old build) / 1.6% (new build), noise
   level; the remainder is OpenRGB's own polling threads.

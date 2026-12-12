@@ -108,8 +108,8 @@ impl ZoneSettings {
 #[serde(default)]
 pub struct DeviceSettings {
     pub enabled: bool,
-    /// Frames per second cap; `None` = automatic: OpenRGB devices 30 USB / 15 SMBus/I2C
-    /// (`openrgb.usb_fps` / `openrgb.smbus_fps`), 30 network, 60 virtual.
+    /// Frames per second cap; `None` = automatic: OpenRGB devices 30 USB / 15 SMBus/I2C /
+    /// 2 GPU (`openrgb.usb_fps` / `smbus_fps` / `gpu_fps`), 30 network, 60 virtual.
     pub fps_cap: Option<u32>,
     /// 0..=100
     pub brightness: u8,
@@ -197,6 +197,10 @@ pub struct Config {
     pub ui_executable: String,
     /// Drive supported devices directly over USB HID (Redragon K686 Pro) next to OpenRGB.
     pub native_hid: bool,
+    /// Static GPU lighting: GPUs get the preset's colors once when it is switched (or when
+    /// brightness, parameters or device settings change), then are left alone. GPU lighting
+    /// writes are the most expensive in OpenRGB, so this keeps its CPU near idle.
+    pub static_gpu: bool,
 }
 
 impl Default for Config {
@@ -215,6 +219,7 @@ impl Default for Config {
             api_port: 47215,
             ui_executable: String::new(),
             native_hid: true,
+            static_gpu: false,
         }
     }
 }
