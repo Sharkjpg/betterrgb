@@ -172,3 +172,6 @@ extra install and no admin rights:
   lighting. If a newer OpenRGB also detects the keyboard, BetterRGB hides OpenRGB's copy.
 - Turn it off with the *Native keyboard drivers* switch in Devices (`"native_hid": false`).
 - Linux/macOS: not implemented natively; OpenRGB development builds support this keyboard.
+
+Open-source QMK keyboards (Vial, VIA, QMK-OpenRGB firmware) are driven natively too; see
+[KEYBOARDS.md](KEYBOARDS.md).

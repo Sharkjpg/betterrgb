@@ -44,7 +44,7 @@ export interface Status {
   sleeping: boolean;
   /** Identify highlight in progress. */
   identify: { device: string; zone: string | null } | null;
-  /** Native USB HID drivers (Redragon K686 Pro) run next to OpenRGB. */
+  /** Native USB HID drivers (QMK VialRGB / QMK OpenRGB / VIA keyboards, Redragon K686 Pro) run next to OpenRGB. */
   native_hid: boolean;
   /** GPUs get one frame per preset switch / setting change instead of animating. */
   static_gpu: boolean;

@@ -40,8 +40,12 @@ UI starts the daemon if it is not running.
   entirely (no 4 FPS checks) until a preset, parameter, layout, brightness, trigger or device
   change wakes it.
 - **Native HID**: `CompositeBackend` merges OpenRGB's devices with devices BetterRGB drives
-  itself (`hardware/native`, currently the Redragon K686 Pro on Windows). Each native device
-  has a writer thread that takes the newest frame and repeats it as a keepalive.
+  itself (`hardware/native`, Windows): QMK raw HID keyboards (`native/qmk`: VialRGB, QMK
+  OpenRGB protocol, VIA lighting) and the Redragon K686 Pro. A background thread lists HID
+  interfaces every 3 s and probes only new ones. Each native device has a writer thread that
+  takes the newest frame (and repeats it as a keepalive for devices that need one). If OpenRGB
+  lists the same USB VID/PID, a per-key native driver hides OpenRGB's entry and a one-color
+  fallback hides itself.
 - **Scheduler**: every device has its own next-due time. The cap comes from its bus
   (USB 60, SMBus/I2C 15, network 30) unless set by the user. A frame identical to the last
   one sent is skipped; after 2 s of identical frames the device is checked at 4 FPS.

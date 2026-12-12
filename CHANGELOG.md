@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Native drivers for open-source keyboards (Windows), found automatically on any USB VID/PID
+  through QMK's raw HID interface, no setup:
+  - **Vial firmware with VialRGB**: per-key direct mode with the keyboard's own LED positions
+    (one color if the firmware was built without the direct effect).
+  - **QMK-OpenRGB firmware** (protocol revisions D and E): per-key direct mode. OpenRGB only
+    drives these after their VID/PID is added to its settings by hand.
+  - **Any VIA-enabled QMK keyboard** (Keychron and other VIA boards, Vial without VialRGB): the
+    whole keyboard in one color. If OpenRGB has its own driver for the keyboard, OpenRGB's wins.
+  - Nothing is saved to the keyboard's EEPROM; its own effect is restored when BetterRGB lets go.
+- Native keyboards are hot-plugged: a background scan picks up keyboards plugged in later and
+  probes only new HID interfaces.
+- `betterrgb-daemon --list-keyboards` lists the keyboards the native drivers can drive, without
+  changing their lighting.
+
 - Layout: Undo / Redo buttons and Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z for moves, rotation, scaling,
   the quick buttons and Auto-arrange.
 - Layout: the selected device is drawn on top, so it can be moved, scaled and rotated even

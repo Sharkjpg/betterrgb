@@ -164,10 +164,10 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
         {backend === "openrgb" && (
           <span
             className="flex w-full items-center gap-2 text-xs text-slate-400"
-            title="Drive supported keyboards directly over USB, next to OpenRGB. Currently: Redragon K686 Pro (Eisa Pro). Close the Redragon app while BetterRGB runs."
+            title="Drive keyboards directly over USB, next to OpenRGB: open-source QMK keyboards with VialRGB or QMK-OpenRGB firmware (per key), any VIA-enabled QMK keyboard such as Keychron (one color), and the Redragon K686 Pro. Found automatically on any USB id; nothing is saved to the keyboard. Close VIA, Vial or the vendor app while BetterRGB runs."
           >
             <Switch on={status?.native_hid ?? true} onChange={(v) => settings({ native_hid: v })} label="Native keyboard drivers" />
-            Native keyboard drivers (Redragon K686 Pro)
+            Native keyboard drivers (QMK / Vial / VIA, K686 Pro)
           </span>
         )}
         <span

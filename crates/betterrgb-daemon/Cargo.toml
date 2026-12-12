@@ -39,8 +39,9 @@ ksni = { version = "0.3", optional = true, default-features = false, features = 
 tray-icon = { version = "0.21", optional = true, default-features = false }
 windows-sys = { version = "0.59", features = [
     "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Threading", "Win32_System_Console",
-    # native HID driver (Redragon K686 Pro)
+    # native HID drivers (Redragon K686 Pro, QMK raw HID: VialRGB, QMK OpenRGB, VIA)
     "Win32_Devices_HumanInterfaceDevice", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Storage_FileSystem", "Win32_Security",
+    "Win32_System_IO",
     # OpenRGB child management: kill-with-daemon job object, CPU/RAM sampling, RAM size for the hardware fingerprint
     "Win32_System_JobObjects", "Win32_System_ProcessStatus", "Win32_System_SystemInformation",
 ] }

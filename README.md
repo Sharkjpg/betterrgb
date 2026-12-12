@@ -17,8 +17,10 @@ background.
 - **Calibration:** identify any device or channel (it lights alone, first LED green, last
   red), reverse backwards strips and fan rings, fix GRB/BRG color order per channel, and resync
   after another RGB app interferes.
-- **Native Redragon K686 Pro driver** (Windows), next to OpenRGB, for the keyboard released
-  OpenRGB builds do not detect. See [docs/OPENRGB.md](docs/OPENRGB.md).
+- **Native keyboard drivers** (Windows), next to OpenRGB, found automatically on any USB id:
+  open-source QMK keyboards running **Vial (VialRGB)** or **QMK-OpenRGB** firmware per key,
+  every **VIA-enabled QMK** keyboard (Keychron and the many other VIA boards) in one color, and
+  the Redragon K686 Pro. See [docs/KEYBOARDS.md](docs/KEYBOARDS.md).
 - **Kind to hardware:** per-device frame-rate caps (USB/ARGB 30 FPS, SMBus/I2C 15 FPS, GPUs
   2 FPS by default), unchanged frames are not re-sent, idle devices drop to a slow refresh, and
   static presets stop rendering completely until something changes. Optional **Static GPU

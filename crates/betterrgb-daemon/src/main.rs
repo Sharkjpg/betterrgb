@@ -30,6 +30,8 @@ OPTIONS:
   --profile-openrgb          Measure OpenRGB CPU per device and per detector, print a
                              ranked table and exit (quit the running daemon first)
   --profile-secs <n>         Seconds per profiler measurement (default 5)
+  --list-keyboards           List keyboards the native drivers can drive (K686 Pro, VialRGB,
+                             QMK OpenRGB, VIA) and exit; their lighting is not changed
   -V, --version              Print version
   -h, --help                 Print this help
 ";
@@ -48,6 +50,7 @@ struct Args {
     log_file: Option<PathBuf>,
     rescan_hardware: bool,
     profile_openrgb: bool,
+    list_keyboards: bool,
     profile_secs: f64,
 }
 
@@ -66,6 +69,7 @@ fn parse_args() -> Result<Args, String> {
         log_file: None,
         rescan_hardware: false,
         profile_openrgb: false,
+        list_keyboards: false,
         profile_secs: 5.0,
     };
     let mut it = std::env::args().skip(1);
@@ -91,6 +95,7 @@ fn parse_args() -> Result<Args, String> {
             "--log-file" => a.log_file = Some(val("--log-file")?.into()),
             "--rescan-hardware" => a.rescan_hardware = true,
             "--profile-openrgb" => a.profile_openrgb = true,
+            "--list-keyboards" => a.list_keyboards = true,
             "--profile-secs" => a.profile_secs = val("--profile-secs")?.parse().map_err(|_| "bad --profile-secs")?,
             "-V" | "--version" => {
                 println!("betterrgb-daemon {VERSION}");
@@ -142,6 +147,17 @@ fn main() {
     }
     let runtime = paths::runtime_file(&config_dir);
     let managed_openrgb = config_dir.join("openrgb");
+    if args.list_keyboards {
+        let found = betterrgb_daemon::hardware::native::scan_once();
+        if found.is_empty() {
+            println!("No natively supported keyboard found (OpenRGB may still drive yours).");
+        }
+        for d in found {
+            println!("{}  [{}]  {} LED{}
+    {}", d.name, d.key, d.led_count, if d.led_count == 1 { "" } else { "s" }, d.location);
+        }
+        return;
+    }
     if args.profile_openrgb {
         if let Some(port) = already_running(&runtime) {
             eprintln!("error: the BetterRGB daemon is running (port {port}); quit it from the tray first, the profiler needs OpenRGB to itself");

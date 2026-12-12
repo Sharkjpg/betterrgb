@@ -1,8 +1,11 @@
 //! Combines the main backend (OpenRGB) with natively driven devices into one device list.
-//! Index `i < primary count` goes to the main backend (minus devices the native side drives),
-//! the rest to [`NativeBackend`].
+//! Index `i < primary count` goes to the main backend, the rest to [`NativeBackend`].
+//!
+//! When both see the same keyboard (same USB VID/PID), only one may drive it, or the two
+//! streams flicker: a per-key native driver replaces OpenRGB's entry; a one-color native
+//! fallback (VIA) gives way to OpenRGB, which then has a real driver for it.
 
-use super::native::{handled_natively, NativeBackend};
+use super::native::NativeBackend;
 use super::{BackendStatus, HardwareBackend, HwError, PollResult};
 use crate::model::DeviceInfo;
 use std::time::Instant;
@@ -30,15 +33,22 @@ impl CompositeBackend {
     fn rebuild(&mut self) {
         self.devices.clear();
         self.map.clear();
-        let native_present = !self.native.devices().is_empty();
+        let n_native = self.native.devices().len();
+        let mut native_hidden = vec![false; n_native];
         for (i, d) in self.primary.devices().iter().enumerate() {
-            if native_present && handled_natively(&d.name, &d.location) {
-                continue;
+            if let Some(j) = (0..n_native).find(|&j| self.native.same_device(j, &d.name, &d.location)) {
+                if self.native.prefers_native(j) {
+                    continue;
+                }
+                native_hidden[j] = true;
             }
             self.devices.push(d.clone());
             self.map.push(Src::Primary(i));
         }
         for (i, d) in self.native.devices().iter().enumerate() {
+            if native_hidden[i] {
+                continue;
+            }
             self.devices.push(d.clone());
             self.map.push(Src::Native(i));
         }

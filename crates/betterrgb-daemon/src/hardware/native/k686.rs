@@ -13,8 +13,11 @@
 //! Key positions and hardware LED indices come from the manufacturer's software
 //! (`Dev/kb/KB.ini` of "Redragon K686-RGB-PRO", rectangles in pixels at ~36 px per key).
 
+use super::FrameEncoder;
 use crate::model::{Bus, DeviceInfo, DeviceKind, Zone, ZoneShape};
 
+/// Device key of the first K686 Pro (later ones get `#2`, `#3`...).
+pub const KEY: &str = "native:redragon-k686-pro";
 pub const VID: u16 = 0x258A;
 pub const PID: u16 = 0x010C;
 pub const USAGE_PAGE: u16 = 0xFF00;
@@ -146,7 +149,7 @@ pub fn is_k686(model_id: u8) -> bool {
 pub fn device_info(ordinal: usize, location: &str) -> DeviceInfo {
     let points = KEYS.iter().map(|k| [k.1 * UNITS_PER_PX, k.2 * UNITS_PER_PX]).collect();
     let zone = Zone { name: "Keyboard".into(), shape: ZoneShape::Positions { points }, start: 0, count: KEYS.len() };
-    let key = if ordinal <= 1 { "native:redragon-k686-pro".to_string() } else { format!("native:redragon-k686-pro#{ordinal}") };
+    let key = if ordinal <= 1 { KEY.to_string() } else { format!("{KEY}#{ordinal}") };
     let mut d = DeviceInfo::new(key, "Redragon K686 Pro", DeviceKind::Keyboard, Bus::Usb, vec![zone]);
     d.vendor = "Redragon".into();
     d.location = format!("HID (native): {location}");
@@ -161,6 +164,17 @@ pub fn frame_report(rgb: &[u8], out: &mut [u8; REPORT_LEN]) {
     for (k, c) in KEYS.iter().zip(rgb.chunks_exact(3)) {
         let o = 8 + k.3 as usize * 3;
         out[o..o + 3].copy_from_slice(c);
+    }
+}
+
+/// [`frame_report`] for the native backend's writer thread.
+pub struct Encoder;
+
+impl FrameEncoder for Encoder {
+    fn encode(&mut self, rgb: &[u8], out: &mut Vec<u8>) {
+        out.resize(REPORT_LEN, 0);
+        let report: &mut [u8; REPORT_LEN] = out.as_mut_slice().try_into().expect("REPORT_LEN bytes");
+        frame_report(rgb, report);
     }
 }
 
