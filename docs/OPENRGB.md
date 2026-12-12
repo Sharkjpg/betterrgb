@@ -10,11 +10,15 @@ When the OpenRGB backend is selected and nothing answers on `127.0.0.1:6742`, th
 starts
 
 ```
-openrgb --server --server-port 6742
+openrgb --server --server-port 6742 --noautoconnect --config <BetterRGB config>/openrgb
 ```
 
-without a window, waits for device detection, then connects. If BetterRGB started the
-server, it stops it on exit. It looks for OpenRGB in:
+headless, waits for device detection, then connects. `--server` without `--gui` never creates
+OpenRGB's Qt application, so there is no window and no tray icon. `--noautoconnect` stops it
+from attaching as a client to another OpenRGB already running on the port. If BetterRGB
+started the server it stops it on exit; with `stop_on_exit` on, the server is also placed in a
+Windows job object (Linux: `PR_SET_PDEATHSIG`), so it dies with the daemon even after a crash
+or `taskkill /F`. It looks for OpenRGB in:
 
 - Windows: `C:\Program Files\OpenRGB\OpenRGB.exe`, then `OpenRGB.exe` on `PATH`
 - Linux: `/usr/bin/openrgb`, `/usr/local/bin/openrgb`, `/app/bin/openrgb`, then `PATH`
@@ -23,8 +27,53 @@ Set another path or port in the Devices view, or in `config.json`:
 
 ```json
 "openrgb": { "host": "127.0.0.1", "port": 6742, "autostart": true,
-             "executable": "", "stop_on_exit": true }
+             "executable": "", "stop_on_exit": true,
+             "managed_config": true, "prune_detectors": true, "network_devices": false,
+             "usb_fps": 30, "smbus_fps": 15 }
 ```
+
+## Managed config, detector pruning and the hardware check
+
+The server BetterRGB starts uses its own config folder, `<BetterRGB config>/openrgb`
+(`%APPDATA%\BetterRGB\openrgb` on Windows), never the one of a standalone OpenRGB install:
+
+- `OpenRGB.json` is copied once from the standalone config (so detector switches and SMBus
+  settings carry over), then owned by BetterRGB. `sizes.ors` (ARGB zone sizes, set in
+  OpenRGB's own UI) is re-copied whenever the standalone copy is newer. Plugins are not
+  loaded.
+- **First start, hardware change, or `betterrgb-daemon --rescan-hardware`:** OpenRGB runs a
+  full scan with `--loglevel debug`. Its log names each detector right before it runs, so
+  every found controller is mapped to the detector that found it. Then every detector that
+  found nothing is switched off, and OpenRGB restarts with that list. Later starts skip the
+  slow bus probing of the ~1700 detectors.
+- **Hardware fingerprint** (`hardware_fingerprint.json`): HID VID:PIDs, WinUSB devices, GPU
+  and SMBus PCI ids (with subsystem ids), installed RAM, the OpenRGB executable size and the
+  network setting, read through SetupAPI in a few milliseconds (no WMI). If it differs from
+  the saved one at startup, the scan runs again. USB sticks, hubs, audio and webcams are not
+  part of it.
+- **Safety:** detectors the user switched off are never re-enabled; only the ones BetterRGB
+  pruned are listed and restored for the next scan. If a scan finds nothing, or a controller
+  cannot be mapped to a detector, nothing is pruned (retried on up to 3 later starts). If a
+  normal start finds fewer devices than the last good scan, one automatic full rescan runs.
+- **Network detectors** (E1.31, DDP/WLED, Philips Hue/Wiz, Nanoleaf, Yeelight, LIFX, Govee,
+  Kasa, Elgato, Espurna) are off unless `"network_devices": true`; when on they are never
+  pruned, since new network lights cannot be seen by the fingerprint.
+- Set `"managed_config": false` to run OpenRGB with its default config, `"prune_detectors":
+  false` to keep every detector on (the next start restores the pruned ones).
+- OpenRGB 1.0 writes its log to the standalone `logs/` folder even with `--config`;
+  BetterRGB picks the log whose `Setting config directory to ...` line names its folder.
+
+## Finding what costs CPU
+
+```
+betterrgb-daemon --profile-openrgb [--profile-secs 10]
+```
+
+Quit BetterRGB first (the profiler needs the hardware to itself). It starts OpenRGB with the
+managed config and prints, as % of one core: the idle and animated baseline, the cost of
+animating each device alone, and for every active detector the CPU saved when OpenRGB runs
+without it. `OpenRGB.json` is restored afterwards. `scripts/openrgb_cpu.ps1` samples a
+running OpenRGB (and its busiest threads) without stopping anything.
 
 ## Starting the server manually
 
@@ -66,10 +115,13 @@ host is this machine (`127.0.0.1`, `localhost` or `::1`).
 
 - Puts every device in its "Direct"/custom mode once (`SET_CUSTOM_MODE`) and then streams
   colors with `UPDATE_LEDS`.
-- Frame rate per device: USB/HID 60 FPS, SMBus/I2C 15 FPS by default (OpenRGB reports the
-  bus through each device's location string). Change it per device in the Devices view.
-- Frames that did not change are not sent; a device whose colors stay the same for two
-  seconds is refreshed at 4 FPS.
+- Frame rate per device: USB/HID 30 FPS, SMBus/I2C 15 FPS by default (`usb_fps`,
+  `smbus_fps`; OpenRGB reports the bus through each device's location string). Change it per
+  device in the Devices view. OpenRGB writes each frame to the device synchronously on its
+  SDK thread, so its CPU use scales with frames per second, not with LEDs.
+- Frames that did not change are not sent (checked in the engine and again per device in the
+  SDK client). A device whose colors stay the same for two seconds is evaluated at 4 FPS;
+  a static preset stops rendering entirely, so OpenRGB receives no packets at all.
 - Re-enumerates devices when OpenRGB reports a device list change, reconnects with
   back-off if the server goes away, and disables a device after 30 consecutive errors.
 - Never changes OpenRGB profiles, sizes zones or writes to device flash.

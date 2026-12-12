@@ -108,7 +108,8 @@ impl ZoneSettings {
 #[serde(default)]
 pub struct DeviceSettings {
     pub enabled: bool,
-    /// Frames per second cap; `None` = automatic (60 USB, 15 SMBus/I2C, 30 network).
+    /// Frames per second cap; `None` = automatic: OpenRGB devices 30 USB / 15 SMBus/I2C
+    /// (`openrgb.usb_fps` / `openrgb.smbus_fps`), 30 network, 60 virtual.
     pub fps_cap: Option<u32>,
     /// 0..=100
     pub brightness: u8,
