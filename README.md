@@ -91,6 +91,20 @@ betterrgb-daemon --rescan-hardware                 # force a new OpenRGB detecto
 betterrgb-daemon --profile-openrgb                 # rank devices/detectors by OpenRGB CPU (quit BetterRGB first)
 ```
 
+### Slow fans or strips on Windows
+
+If a native keyboard stays smooth while fans or strips stutter, check
+`betterrgb-cli devices`. The reported FPS measures software updates and
+can stay high even when the controller is slow. Try `betterrgb-cli resync`
+first. If that fails, run `.\restart-lighting.ps1` in PowerShell from the
+portable folder (or `.\scripts\restart-lighting.ps1` from the source tree).
+
+The script briefly interrupts lighting, restarts the running daemon and
+lists devices after OpenRGB reconnects. It requires a standard launch
+without arguments and local OpenRGB with autostart and stop-on-exit enabled.
+Only OpenRGB instances started by BetterRGB are cycled. Check the lights
+visually after reconnecting.
+
 ## Development
 
 ```bash

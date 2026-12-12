@@ -42,6 +42,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 foreach ($b in "betterrgb-daemon", "betterrgb-ui", "betterrgb-cli") { Copy-Item "$TargetDir\release\$b.exe" $Out }
 Copy-Item -Recurse presets "$Out\presets"
 Copy-Item README.md, PRESET_AUTHORING.md $Out
+Copy-Item scripts/restart-lighting.ps1 $Out
 Compress-Archive -Force -Path $Out -DestinationPath "$Out.zip"
 Write-Host "portable build: $Out.zip"
 
