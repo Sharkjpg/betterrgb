@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Reduced render time for Nebula and Fire while preserving their noise layers and controls.
+
 ## 0.2.0
 
 - Native drivers for open-source keyboards (Windows), found automatically on any USB VID/PID
