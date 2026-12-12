@@ -4,6 +4,7 @@ description = "BetterRGB control panel (Tauri v2). Fully exits when its window c
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [[bin]]

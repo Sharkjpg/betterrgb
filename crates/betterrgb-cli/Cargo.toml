@@ -4,6 +4,7 @@ description = "BetterRGB command line: validate/benchmark presets, preview them 
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [[bin]]

@@ -6,17 +6,45 @@ the tray. The control panel is a separate Tauri window that exists only while it
 open: closing it ends the UI process and its WebView, so nothing heavy runs in the
 background.
 
+![Preset gallery with live previews](docs/images/presets.png)
+
 - **Budget in the tray:** under 20 MB RAM, under 1% CPU, no GPU. Measured numbers are in
   [docs/BENCHMARK.md](docs/BENCHMARK.md).
 - **Spatial canvas:** devices are placed on one 2D canvas (position, rotation, scale), so
   effects flow across the whole PC instead of playing per device.
 - **Presets are single Lua files** with typed controls, hot-reloaded from a folder and
   sandboxed. 25 ship with the app. See [PRESET_AUTHORING.md](PRESET_AUTHORING.md).
-- **Kind to hardware:** per-device frame-rate caps (USB/ARGB 60 FPS, SMBus/I2C 15 FPS by
-  default), unchanged frames are not re-sent, idle devices drop to a slow refresh.
+- **Calibration:** identify any device or channel (it lights alone, first LED green, last
+  red), reverse backwards strips and fan rings, fix GRB/BRG color order per channel, and resync
+  after another RGB app interferes.
+- **Native Redragon K686 Pro driver** (Windows), next to OpenRGB, for the keyboard released
+  OpenRGB builds do not detect. See [docs/OPENRGB.md](docs/OPENRGB.md).
+- **Kind to hardware:** per-device frame-rate caps (USB/ARGB 30 FPS, SMBus/I2C 15 FPS, GPUs
+  2 FPS by default), unchanged frames are not re-sent, idle devices drop to a slow refresh, and
+  static presets stop rendering completely until something changes. Optional **Static GPU
+  lighting** sets GPUs once per preset: GPU lighting is by far the most expensive thing
+  OpenRGB does (about 55 ms of CPU per frame on a Radeon RX 9070 XT).
+- **Low-overhead OpenRGB:** BetterRGB runs OpenRGB headless with its own config (your
+  standalone OpenRGB settings are untouched), switches off the detectors that found nothing
+  so later starts skip the slow bus scan, rescans when your hardware changes, and never
+  leaves OpenRGB running after it exits. `betterrgb-daemon --profile-openrgb` shows which
+  device or detector costs CPU.
 - No accounts, ads or telemetry. The daemon listens only on 127.0.0.1 with a per-run token.
 
-## Quick start
+![Spatial canvas: devices placed where they sit in the case](docs/images/layout.png)
+
+## Install
+
+Download the latest Windows installer (`BetterRGB_*_x64-setup.exe`) or portable `.zip`, or the
+Linux `.deb` / `.tar.gz`, from the [Releases](https://github.com/Sharkjpg/betterrgb/releases)
+page. For real hardware also install [OpenRGB](https://openrgb.org) 0.9 or newer; BetterRGB
+finds it in the usual install folders or on `PATH` (or set its path in the Devices view).
+
+Status: Windows 11 is the main, hardware-tested platform (AMD GPU, ARGB hub, Logitech mouse,
+Redragon K686 Pro). Linux builds and passes the test suite but has seen little real hardware;
+reports are welcome. BetterRGB is not affiliated with the OpenRGB project.
+
+## Build from source
 
 ```bash
 # Linux: build deps (Ubuntu/Debian; see docs/SETUP.md for Fedora/Arch)
@@ -55,6 +83,10 @@ betterrgb-cli preview presets/aurora.lua           # animated preview in the ter
 betterrgb-cli status | devices | presets
 betterrgb-cli set-preset plasma speed=1.5
 betterrgb-cli device mock:gpu-bar --fps 10 --brightness 60
+
+betterrgb-daemon --help
+betterrgb-daemon --rescan-hardware                 # force a new OpenRGB detector scan
+betterrgb-daemon --profile-openrgb                 # rank devices/detectors by OpenRGB CPU (quit BetterRGB first)
 ```
 
 ## Development
