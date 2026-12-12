@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Native drivers for open-source keyboards (Windows), found automatically on any USB VID/PID
   through QMK's raw HID interface, no setup:
