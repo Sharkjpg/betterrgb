@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, get, type Device, type Status } from "../api";
+import { api, get, identify, type Device, type Status } from "../api";
 import { Btn, Panel, Switch } from "../components/ui";
+import { ZoneWiring } from "../components/ZoneWiring";
 
 const KIND_ICON: Record<string, string> = {
   fan: "◎",
@@ -19,7 +20,11 @@ const KIND_ICON: Record<string, string> = {
 
 export default function Devices({ status, refreshStatus }: { status: Status | null; refreshStatus: () => void }) {
   const [devices, setDevices] = useState<Device[]>([]);
-  const [orgb, setOrgb] = useState({ host: "127.0.0.1", port: 6742, autostart: true });
+  const [orgb, setOrgb] = useState({ host: "127.0.0.1", port: 6742, autostart: true, executable: "" });
+  const [starting, setStarting] = useState(false);
+  const [startMsg, setStartMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [resyncMsg, setResyncMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [openWiring, setOpenWiring] = useState<Record<string, boolean>>({});
 
   const load = () => get<Device[]>("/api/devices").then(setDevices).catch(() => {});
   useEffect(() => {
@@ -30,7 +35,7 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
   useEffect(() => {
     if (status?.config.openrgb) setOrgb({ ...status.config.openrgb });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status?.config.openrgb.host, status?.config.openrgb.port, status?.config.openrgb.autostart]);
+  }, [status?.config.openrgb.host, status?.config.openrgb.port, status?.config.openrgb.autostart, status?.config.openrgb.executable]);
 
   const patch = async (key: string, body: object) => {
     setDevices((ds) => ds.map((d) => (d.key === key ? { ...d, ...body } : d)));
@@ -44,6 +49,33 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
     setTimeout(load, 600);
   };
 
+  const startOpenRgb = async () => {
+    setStarting(true);
+    setStartMsg(null);
+    try {
+      const r = await api<{ message: string }>("POST", "/api/openrgb/start");
+      setStartMsg({ ok: true, text: r.message });
+    } catch (e) {
+      setStartMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setStarting(false);
+      refreshStatus();
+      setTimeout(load, 1500);
+    }
+  };
+
+  const resync = async () => {
+    setResyncMsg(null);
+    try {
+      const r = await api<{ message: string }>("POST", "/api/resync");
+      setResyncMsg({ ok: true, text: r.message });
+    } catch (e) {
+      setResyncMsg({ ok: false, text: e instanceof Error ? e.message : String(e) });
+    }
+    setTimeout(load, 300);
+  };
+
+  const ident = status?.identify ?? null;
   const backend = status?.config.backend ?? "openrgb";
   const st = status?.backend.status;
   const dot = st?.state === "connected" ? "bg-emerald-400" : st?.state === "connecting" ? "bg-amber-400" : "bg-rose-400";
@@ -57,8 +89,16 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
           <div>
             <div className="text-sm font-medium">{backend === "openrgb" ? "OpenRGB SDK" : "Mock hardware"}</div>
             <div className="text-xs text-slate-400">{st?.detail ?? "…"}</div>
+            {status?.sleeping && (
+              <div className="text-[11px] text-emerald-300/80" title="The active preset does not change over time, so nothing is rendered until you change something">
+                Static preset: rendering paused, 0% CPU
+              </div>
+            )}
           </div>
         </div>
+        <Btn onClick={resync} title="Another RGB app took over? Re-apply direct mode and resend the current lighting to every device">
+          Resync hardware
+        </Btn>
         <div className="flex items-center gap-1 rounded-xl bg-white/5 p-1 text-sm">
           {(["openrgb", "mock"] as const).map((b) => (
             <button
@@ -88,7 +128,23 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
             <span className="flex items-center gap-2 text-xs text-slate-300">
               Auto-start <Switch on={orgb.autostart} onChange={(v) => setOrgb({ ...orgb, autostart: v })} />
             </span>
+            <input
+              value={orgb.executable}
+              onChange={(e) => setOrgb({ ...orgb, executable: e.target.value })}
+              placeholder="OpenRGB.exe path (optional)"
+              className="w-56 rounded-lg border border-white/10 bg-ink-800 px-2 py-1"
+              aria-label="OpenRGB executable path"
+              title="Full path to OpenRGB, used by Start OpenRGB and auto-start. Leave empty to search the usual install folders and PATH."
+            />
             <Btn onClick={() => settings({ openrgb: orgb })}>Apply</Btn>
+            <Btn
+              kind="primary"
+              onClick={startOpenRgb}
+              disabled={starting || st?.state === "connected"}
+              title={st?.state === "connected" ? "The OpenRGB server is already running" : "Start the OpenRGB SDK server now"}
+            >
+              {starting ? "Starting…" : "Start OpenRGB"}
+            </Btn>
           </div>
         ) : (
           <select
@@ -98,8 +154,29 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
           >
             <option value="default">Demo rig (225 LEDs)</option>
             <option value="bench500">Benchmark rig (500 LEDs)</option>
+            <option value="hub">ARGB hub (164 LEDs)</option>
           </select>
         )}
+        {backend === "openrgb" && startMsg && (
+          <div className={`w-full text-xs ${startMsg.ok ? "text-emerald-300" : "text-rose-300"}`}>{startMsg.text}</div>
+        )}
+        {resyncMsg && <div className={`w-full text-xs ${resyncMsg.ok ? "text-emerald-300" : "text-rose-300"}`}>{resyncMsg.text}</div>}
+        {backend === "openrgb" && (
+          <span
+            className="flex w-full items-center gap-2 text-xs text-slate-400"
+            title="Drive supported keyboards directly over USB, next to OpenRGB. Currently: Redragon K686 Pro (Eisa Pro). Close the Redragon app while BetterRGB runs."
+          >
+            <Switch on={status?.native_hid ?? true} onChange={(v) => settings({ native_hid: v })} label="Native keyboard drivers" />
+            Native keyboard drivers (Redragon K686 Pro)
+          </span>
+        )}
+        <span
+          className="flex w-full items-center gap-2 text-xs text-slate-400"
+          title="GPU lighting is the most expensive to update (each frame costs OpenRGB tens of milliseconds of CPU). When on, GPUs get the preset's colors once when you switch presets or change brightness or settings, and stay static instead of animating."
+        >
+          <Switch on={status?.static_gpu ?? false} onChange={(v) => settings({ static_gpu: v })} label="Static GPU lighting" />
+          Static GPU lighting (set once per preset, saves CPU)
+        </span>
       </Panel>
 
       <div className="flex items-baseline justify-between px-1">
@@ -114,7 +191,7 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
           {backend === "openrgb" ? (
             <>
               No devices yet. BetterRGB talks to OpenRGB's SDK server; it starts <code className="text-cyan-200">openrgb --server</code> in the
-              background when OpenRGB is installed. If you run OpenRGB yourself, enable <i>SDK Server</i> in its settings. Switch to
+              background when OpenRGB is installed, or press <b>Start OpenRGB</b> above. If you run OpenRGB yourself, enable <i>SDK Server</i> in its settings. Switch to
               <b> Mock</b> to try BetterRGB without hardware.
             </>
           ) : (
@@ -134,12 +211,25 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
                   {d.vendor || d.kind} · {d.led_count} LEDs · {d.zones.length} zone{d.zones.length === 1 ? "" : "s"}
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => identify(d.key, null).then(refreshStatus).catch(() => {})}
+                className={`rounded-lg px-2 py-1 text-xs ${ident?.device === d.key && ident.zone === null ? "bg-amber-400/25 text-amber-100" : "bg-white/5 text-slate-300 hover:bg-white/10"}`}
+                title="Light only this device for 6 s (first LED green, last LED red); everything else goes dark"
+              >
+                Identify
+              </button>
               <Switch on={d.enabled} onChange={(v) => patch(d.key, { enabled: v })} label={`Enable ${d.name}`} />
             </div>
             <div className="flex flex-wrap gap-2 text-[11px]">
               <span className="rounded-md bg-white/5 px-2 py-0.5 text-slate-300">{d.bus_label}</span>
+              {d.native && (
+                <span className="rounded-md bg-violet-400/15 px-2 py-0.5 text-violet-200" title="Driven by BetterRGB's built-in USB HID driver (no OpenRGB needed)">
+                  native
+                </span>
+              )}
               <span className={`rounded-md px-2 py-0.5 ${d.stats.idle ? "bg-white/5 text-slate-400" : "bg-cyan-400/10 text-cyan-200"}`}>
-                {d.enabled ? `${d.stats.fps.toFixed(0)} FPS${d.stats.idle ? " (idle, unchanged)" : ""}` : "off"}
+                {d.enabled ? (d.stats.held ? "Static (updates on preset change)" : `${d.stats.fps.toFixed(0)} FPS${d.stats.idle ? " (idle, unchanged)" : ""}`) : "off"}
               </span>
               {d.stats.errors > 0 && (
                 <span className="rounded-md bg-rose-500/15 px-2 py-0.5 text-rose-200" title={d.stats.last_error ?? ""}>
@@ -176,6 +266,19 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
               />
               <span className="w-9 text-right font-mono text-slate-400">{d.brightness}%</span>
             </label>
+            <div className="flex flex-col gap-1.5">
+              <button
+                type="button"
+                onClick={() => setOpenWiring((o) => ({ ...o, [d.key]: !o[d.key] }))}
+                className="self-start text-xs text-slate-400 hover:text-slate-200"
+              >
+                {openWiring[d.key] ? "▾" : "▸"} Channels &amp; wiring
+                {d.zones.some((z) => z.reverse || z.color_order !== "RGB") && <span className="ml-1 text-cyan-300">•</span>}
+              </button>
+              {openWiring[d.key] && (
+                <ZoneWiring deviceKey={d.key} zones={d.zones} identifying={ident?.device === d.key ? ident.zone : undefined} onChanged={() => { load(); refreshStatus(); }} />
+              )}
+            </div>
           </Panel>
         ))}
       </div>

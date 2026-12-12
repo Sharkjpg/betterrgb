@@ -3,22 +3,29 @@
 //! sending closures through an [`EngineHandle`].
 //!
 //! Frame scheduling
-//! * Each device has its own frame-rate cap (60 FPS USB/ARGB, 15 FPS SMBus/I2C by default,
+//! * Each device has its own frame-rate cap (OpenRGB: 30 FPS USB/ARGB, 15 FPS SMBus/I2C by default,
 //!   user-adjustable 1-60) and its own "next due" time. The thread sleeps until the earliest
 //!   due time, so there is no busy loop and no fixed global tick.
-//! * Only devices that are due are evaluated, so a 15 FPS GPU costs a quarter of a 60 FPS fan.
+//! * Only devices that are due are evaluated, so a 15 FPS GPU costs half of a 30 FPS fan.
 //! * Dirty-frame skipping: a frame identical to the last one sent to a device is not sent.
 //! * Idle back-off: if a device's output has not changed for 2 s (static preset, paused
 //!   animation), it is evaluated at 4 FPS until it changes again.
 //! * A device that keeps failing to update is automatically disabled (and reported), so one
 //!   flaky SMBus device cannot stall everything.
+//! * Static sleep: once every device is idle, a preset without an `update` hook is probed at
+//!   two far-away times; if the picture does not depend on time, rendering stops completely
+//!   until something changes (preset, parameters, layout, brightness, trigger, devices).
+//! * Identify: lights one device or channel (first LED green, last red, the rest pulsing
+//!   white) and blacks out everything else for a few seconds, to find it physically.
 
 use crate::canvas::{self, CanvasSize, Placement};
-use crate::config::{BackendKind, Config, DeviceSettings};
+use crate::config::{BackendKind, ColorOrder, Config, DeviceSettings};
+use crate::hardware::composite::CompositeBackend;
 use crate::hardware::mock::MockBackend;
+use crate::hardware::native::NativeBackend;
 use crate::hardware::openrgb::OpenRgbSdkBackend;
 use crate::hardware::{HardwareBackend, PollResult};
-use crate::model::DeviceInfo;
+use crate::model::{DeviceInfo, DeviceKind};
 use crate::util::{apply_brightness, base64};
 use betterrgb_presets::{
     LibraryChange, ParamMap, PresetError, PresetInstance, PresetLibrary, PresetModule, PresetRuntime,
@@ -39,6 +46,12 @@ const LIBRARY_SCAN: Duration = Duration::from_millis(500);
 const PREVIEW_TTL: Duration = Duration::from_secs(10);
 const CONFIG_SAVE_DELAY: Duration = Duration::from_secs(1);
 const MAX_CONSECUTIVE_HW_ERRORS: u32 = 30;
+const IDENTIFY_FPS: f64 = 20.0;
+pub const IDENTIFY_DEFAULT_SECS: f64 = 6.0;
+/// Times added to the current preset time when checking whether a preset is static.
+/// Static GPU lighting: how far into a preset the held frame is taken (lets fade-ins finish).
+const HOLD_AFTER: f64 = 1.0;
+const STATIC_PROBES: [f64; 2] = [7.31, 1234.567];
 
 pub type Job = Box<dyn FnOnce(&mut Engine) + Send>;
 
@@ -88,18 +101,46 @@ struct DeviceSlot {
     info: DeviceInfo,
     settings: DeviceSettings,
     range: Range<usize>,
-    local: Vec<(f32, f32)>,
+    /// What the user places on the canvas: the whole device, or one item per zone (split hub).
+    items: Vec<canvas::LayoutItem>,
+    /// Device-local LED ranges whose bytes are reordered before sending (GRB strips...).
+    orders: Vec<(Range<usize>, ColorOrder)>,
     next_due: Instant,
     last_sent: Vec<u8>,
     has_sent: bool,
     unchanged_since: Option<Instant>,
     stats: DeviceStats,
+    /// Static GPU lighting: this device got its frame and is not rendered until [`Engine::wake`].
+    held: bool,
 }
 
 impl DeviceSlot {
-    fn fps_cap(&self, force: Option<u32>) -> u32 {
-        force.or(self.settings.fps_cap).unwrap_or(self.info.bus.default_fps()).clamp(1, MAX_FPS)
+    /// Gets one frame per change instead of animating (`static_gpu` setting).
+    fn holds(&self, static_gpu: bool) -> bool {
+        static_gpu && self.info.kind == DeviceKind::Gpu
     }
+
+    fn fps_cap(&self, force: Option<u32>) -> u32 {
+        force.or(self.settings.fps_cap).unwrap_or(self.info.default_fps()).clamp(1, MAX_FPS)
+    }
+
+    /// Reorders bytes for channels with a non-RGB color order. `rgb` covers the whole device.
+    fn apply_orders(&self, rgb: &mut [u8]) {
+        for (r, o) in &self.orders {
+            if let Some(s) = rgb.get_mut(r.start * 3..r.end * 3) {
+                o.apply(s);
+            }
+        }
+    }
+}
+
+/// A running "identify" highlight.
+struct Identify {
+    device_key: String,
+    zone: Option<String>,
+    started: Instant,
+    until: Instant,
+    next: Instant,
 }
 
 struct Active {
@@ -154,12 +195,18 @@ pub struct Engine {
     error_backoff_until: Option<Instant>,
     colors: Vec<u8>,
     frame_seq: u64,
+    last_render: Instant,
     rgb: Vec<u8>,
     tmp: Vec<u8>,
     previews: Option<PreviewPool>,
     studio: Option<Studio>,
     force_fps: Option<u32>,
     paused_blackout_sent: bool,
+    identify: Option<Identify>,
+    /// Static preset detected: nothing is rendered until [`Engine::wake`].
+    asleep: bool,
+    /// The static probe ran since the last change (do not repeat it every idle frame).
+    static_checked: bool,
     started: Instant,
     pub stats: EngineStats,
     shutdown: bool,
@@ -175,7 +222,14 @@ pub fn make_backend(cfg: &Config) -> Box<dyn HardwareBackend> {
                 Box::new(MockBackend::new("default").unwrap())
             }
         },
-        BackendKind::Openrgb => Box::new(OpenRgbSdkBackend::new(cfg.openrgb.clone())),
+        BackendKind::Openrgb => {
+            let orgb = Box::new(OpenRgbSdkBackend::new(cfg.openrgb.clone()));
+            if cfg.native_hid {
+                Box::new(CompositeBackend::new(orgb, NativeBackend::new()))
+            } else {
+                orgb
+            }
+        }
     }
 }
 
@@ -213,12 +267,16 @@ impl Engine {
             error_backoff_until: None,
             colors: Vec::new(),
             frame_seq: 0,
+            last_render: now,
             rgb: Vec::new(),
             tmp: Vec::new(),
             previews: None,
             studio: None,
             force_fps: opts.force_fps.map(|f| f.clamp(1, MAX_FPS)),
             paused_blackout_sent: false,
+            identify: None,
+            asleep: false,
+            static_checked: false,
             started: now,
             stats: EngineStats::default(),
             shutdown: false,
@@ -275,6 +333,12 @@ impl Engine {
         if let Some(p) = &self.previews {
             w = w.min(p.last_used + PREVIEW_TTL);
         }
+        if let Some(id) = &self.identify {
+            return w.min(id.next).min(id.until);
+        }
+        if self.asleep {
+            return w;
+        }
         if self.cfg.paused {
             if !self.paused_blackout_sent {
                 return now;
@@ -286,7 +350,7 @@ impl Engine {
                 return w.min(b);
             }
             for d in &self.devices {
-                if d.settings.enabled {
+                if d.settings.enabled && !d.held {
                     w = w.min(d.next_due);
                 }
             }
@@ -320,6 +384,16 @@ impl Engine {
     }
 
     fn render(&mut self, now: Instant) {
+        if let Some(id) = &self.identify {
+            if now >= id.until {
+                self.end_identify();
+            } else {
+                if now >= id.next {
+                    self.render_identify(now);
+                }
+                return;
+            }
+        }
         if self.cfg.paused {
             if !self.paused_blackout_sent {
                 self.paused_blackout_sent = true;
@@ -342,13 +416,16 @@ impl Engine {
             }
             self.error_backoff_until = None;
         }
+        if self.asleep {
+            return;
+        }
         let Some(active) = self.active.as_mut() else { return };
         let force = self.force_fps;
         let due: Vec<usize> = self
             .devices
             .iter()
             .enumerate()
-            .filter(|(_, d)| d.settings.enabled && now >= d.next_due && !d.range.is_empty())
+            .filter(|(_, d)| d.settings.enabled && !d.held && now >= d.next_due && !d.range.is_empty())
             .map(|(i, _)| i)
             .collect();
         if due.is_empty() {
@@ -387,8 +464,10 @@ impl Engine {
         self.stats.frames += 1;
         self.stats.led_evals += evals;
         self.frame_seq += 1;
+        self.last_render = now;
 
         let global = self.cfg.brightness.min(100) as u32;
+        let static_gpu = self.cfg.static_gpu;
         for &i in &due {
             let d = &mut self.devices[i];
             let r = d.range.clone();
@@ -402,10 +481,17 @@ impl Engine {
             if let Some(c) = self.colors.get_mut(bytes.clone()) {
                 c.copy_from_slice(&self.tmp);
             }
+            d.apply_orders(&mut self.tmp);
+            if d.holds(static_gpu) && t < HOLD_AFTER {
+                // Static GPU lighting: skip the fade-in, send only the settled frame.
+                d.next_due = now + Duration::from_secs_f64(HOLD_AFTER - t);
+                continue;
+            }
             let cap = d.fps_cap(force);
             let changed = !d.has_sent || d.last_sent != self.tmp;
             if changed {
                 d.unchanged_since = None;
+                self.static_checked = false;
                 match self.backend.update_leds(i, &self.tmp) {
                     Ok(()) => {
                         d.last_sent.clear();
@@ -429,6 +515,12 @@ impl Engine {
             } else {
                 d.stats.frames_skipped += 1;
                 d.unchanged_since.get_or_insert(now);
+            }
+            if d.holds(static_gpu) && t >= HOLD_AFTER && d.has_sent && d.last_sent == self.tmp {
+                d.held = true;
+                d.stats.fps = 0.0;
+                d.stats.window_start = None;
+                continue;
             }
             match d.stats.window_start {
                 Some(ws) => {
@@ -464,6 +556,180 @@ impl Engine {
             self.cfg.devices.insert(k, s);
             self.mark_dirty();
         }
+        if !self.static_checked && self.all_idle(now) {
+            self.static_checked = true;
+            if self.preset_is_static(t) {
+                self.asleep = true;
+                crate::log::debug("static preset: rendering stopped until something changes");
+            }
+        }
+    }
+
+    /// Every enabled device with LEDs has shown the same frame for at least [`IDLE_AFTER`].
+    fn all_idle(&self, now: Instant) -> bool {
+        let mut any = false;
+        for d in self.devices.iter().filter(|d| d.settings.enabled && !d.held && !d.range.is_empty()) {
+            any = true;
+            if !d.unchanged_since.map(|s| now.duration_since(s) >= IDLE_AFTER).unwrap_or(false) {
+                return false;
+            }
+        }
+        any
+    }
+
+    /// True if the active preset's picture does not depend on time: no `update` hook (no
+    /// simulation state) and the same output at `t` and at two far-away times.
+    fn preset_is_static(&mut self, t: f64) -> bool {
+        let n = self.positions.len();
+        let Some(a) = self.active.as_mut() else { return false };
+        if n == 0 || a.instance.module().has_update() {
+            return false;
+        }
+        let mut base = Vec::new();
+        let mut probe = Vec::new();
+        if a.instance.render_range(&self.rt, t, 0, n).is_err() {
+            return false;
+        }
+        a.instance.read_rgb(&mut base);
+        for dt in STATIC_PROBES {
+            if a.instance.render_range(&self.rt, t + dt, 0, n).is_err() {
+                return false;
+            }
+            a.instance.read_rgb(&mut probe);
+            if probe != base {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Leaves static sleep and re-evaluates every device now. Call after anything that can
+    /// change the picture.
+    pub fn wake(&mut self) {
+        self.wake_devices(true);
+    }
+
+    /// `release_held`: held GPUs (static GPU lighting) get a fresh frame too.
+    fn wake_devices(&mut self, release_held: bool) {
+        self.asleep = false;
+        self.static_checked = false;
+        let now = Instant::now();
+        for d in &mut self.devices {
+            d.unchanged_since = None;
+            d.next_due = d.next_due.min(now);
+            if release_held {
+                d.held = false;
+            }
+        }
+    }
+
+    pub fn is_asleep(&self) -> bool {
+        self.asleep
+    }
+
+    // ------------------------------------------------------------------------------------
+    // Identify
+    // ------------------------------------------------------------------------------------
+
+    /// Lights one device (or one of its zones) and blacks out the others for `secs` seconds.
+    pub fn identify(&mut self, key: &str, zone: Option<&str>, secs: Option<f64>) -> Result<Value, String> {
+        let d = self.devices.iter().find(|d| d.info.key == key).ok_or_else(|| format!("no device '{key}'"))?;
+        if let Some(z) = zone {
+            if !d.info.zones.iter().any(|x| x.name == z && x.count > 0) {
+                return Err(format!("device '{key}' has no zone '{z}' with LEDs"));
+            }
+        }
+        let secs = secs.filter(|s| s.is_finite()).unwrap_or(IDENTIFY_DEFAULT_SECS).clamp(1.0, 60.0);
+        let now = Instant::now();
+        self.identify = Some(Identify {
+            device_key: key.to_string(),
+            zone: zone.map(str::to_string),
+            started: now,
+            until: now + Duration::from_secs_f64(secs),
+            next: now,
+        });
+        Ok(json!({ "ok": true, "device": key, "zone": zone, "seconds": secs }))
+    }
+
+    pub fn stop_identify(&mut self) -> Value {
+        if self.identify.is_some() {
+            self.end_identify();
+        }
+        json!({ "ok": true })
+    }
+
+    fn end_identify(&mut self) {
+        let Some(id) = self.identify.take() else { return };
+        // A disabled device that was lit for identification goes dark again.
+        if let Some(i) = self.devices.iter().position(|d| d.info.key == id.device_key && !d.settings.enabled) {
+            let black = vec![0u8; self.devices[i].range.len() * 3];
+            let _ = self.backend.update_leds(i, &black);
+        }
+        for d in &mut self.devices {
+            d.has_sent = false;
+        }
+        self.paused_blackout_sent = false;
+        self.wake();
+    }
+
+    fn render_identify(&mut self, now: Instant) {
+        let Some(id) = self.identify.as_mut() else { return };
+        id.next = now + Duration::from_secs_f64(1.0 / IDENTIFY_FPS);
+        let phase = now.duration_since(id.started).as_secs_f64();
+        let pulse = 0.35 + 0.65 * (0.5 + 0.5 * (phase * std::f64::consts::TAU * 1.5).cos());
+        let white = (255.0 * pulse).round() as u8;
+        let (key, zone) = (id.device_key.clone(), id.zone.clone());
+        for i in 0..self.devices.len() {
+            let d = &self.devices[i];
+            let target = d.info.key == key;
+            if !target && !d.settings.enabled {
+                continue;
+            }
+            let n = d.range.len();
+            let mut frame = vec![0u8; n * 3];
+            if target {
+                let lit = match &zone {
+                    Some(z) => d.info.zones.iter().find(|x| &x.name == z).map(|x| x.start..(x.start + x.count).min(n)).unwrap_or(0..0),
+                    None => 0..n,
+                };
+                for led in lit.clone() {
+                    frame[led * 3..led * 3 + 3].fill(white);
+                }
+                if lit.len() >= 2 {
+                    frame[lit.start * 3..lit.start * 3 + 3].copy_from_slice(&[0, 255, 0]);
+                    frame[(lit.end - 1) * 3..lit.end * 3].copy_from_slice(&[255, 0, 0]);
+                }
+            }
+            if let Some(c) = self.colors.get_mut(d.range.start * 3..d.range.end * 3) {
+                c.copy_from_slice(&frame);
+            }
+            d.apply_orders(&mut frame);
+            match self.backend.update_leds(i, &frame) {
+                Ok(()) => {
+                    let d = &mut self.devices[i];
+                    d.stats.frames_sent += 1;
+                    d.last_sent = frame;
+                }
+                Err(e) => {
+                    self.devices[i].stats.errors += 1;
+                    self.devices[i].stats.last_error = Some(e.0);
+                }
+            }
+        }
+        self.frame_seq += 1;
+    }
+
+    /// Re-applies direct mode (another RGB app took over) and re-sends every device's frame.
+    pub fn resync(&mut self) -> Result<Value, String> {
+        let msg = self.backend.resync()?;
+        for d in &mut self.devices {
+            d.has_sent = false;
+        }
+        self.paused_blackout_sent = false;
+        self.wake();
+        self.events.push(msg.clone());
+        crate::log::info(&msg);
+        Ok(json!({ "ok": true, "message": msg }))
     }
 
     // ------------------------------------------------------------------------------------
@@ -472,49 +738,98 @@ impl Engine {
 
     fn rebuild_devices(&mut self) {
         let infos: Vec<DeviceInfo> = self.backend.devices().to_vec();
-        let existing: std::collections::BTreeMap<String, Placement> = self
-            .cfg
-            .devices
-            .iter()
-            .filter_map(|(k, s)| s.placement.map(|p| (k.clone(), p)))
-            .collect();
-        let placements = canvas::auto_layout(&infos, &self.cfg.canvas, &existing);
         let now = Instant::now();
         self.devices.clear();
         let mut offset = 0;
         for info in infos {
-            let mut settings = self.cfg.devices.get(&info.key).cloned().unwrap_or_default();
-            if settings.placement.is_none() {
-                settings.placement = placements.get(&info.key).copied();
-                self.cfg.devices.insert(info.key.clone(), settings.clone());
-                self.mark_dirty();
-            }
-            let local = canvas::local_led_positions(&info);
+            let settings = self.cfg.devices.get(&info.key).cloned().unwrap_or_default();
             let n = info.led_count;
             self.devices.push(DeviceSlot {
                 info,
                 settings,
                 range: offset..offset + n,
-                local,
+                items: Vec::new(),
+                orders: Vec::new(),
                 next_due: now,
                 last_sent: Vec::new(),
                 has_sent: false,
                 unchanged_since: None,
                 stats: DeviceStats::default(),
+                held: false,
             });
             offset += n;
         }
         crate::log::info(&format!("{} devices, {} LEDs", self.devices.len(), offset));
+        self.refresh_items();
+    }
+
+    /// Rebuilds every device's layout items from its settings (split, zone shapes), gives
+    /// new items an automatic placement and re-maps LED positions.
+    fn refresh_items(&mut self) {
+        for d in &mut self.devices {
+            let eff = d.settings.effective_info(&d.info);
+            let settings = &d.settings;
+            d.items = canvas::layout_items_with(&eff, settings.is_split(&d.info), &|z| settings.is_reversed(z));
+            d.orders = d
+                .info
+                .zones
+                .iter()
+                .filter_map(|z| {
+                    let o = d.settings.zones.get(&z.name)?.color_order?;
+                    (o != ColorOrder::Rgb).then(|| (z.start..(z.start + z.count).min(d.info.led_count), o))
+                })
+                .collect();
+            for it in &mut d.items {
+                if let Some(name) = it.zone.as_ref().and_then(|z| d.settings.zones.get(z)).and_then(|z| z.name.clone()) {
+                    it.name = name;
+                }
+            }
+        }
+        let mut existing = std::collections::BTreeMap::new();
+        for d in &self.devices {
+            for it in &d.items {
+                if let Some(p) = d.settings.item_placement(it.zone.as_deref()) {
+                    existing.insert(it.key.clone(), p);
+                }
+            }
+        }
+        let all: Vec<&canvas::LayoutItem> = self.devices.iter().flat_map(|d| d.items.iter()).collect();
+        let placements = canvas::auto_layout(&all, &self.cfg.canvas, &existing);
+        let mut dirty = false;
+        for d in &mut self.devices {
+            let mut changed = false;
+            for it in &d.items {
+                if d.settings.item_placement(it.zone.as_deref()).is_none() {
+                    d.settings.set_item_placement(it.zone.as_deref(), placements.get(&it.key).copied());
+                    changed = true;
+                }
+            }
+            if changed || !self.cfg.devices.contains_key(&d.info.key) {
+                self.cfg.devices.insert(d.info.key.clone(), d.settings.clone());
+                dirty = true;
+            }
+        }
+        if dirty {
+            self.mark_dirty();
+        }
         self.relayout();
     }
 
     /// Recomputes normalized LED positions after a placement/canvas change.
     fn relayout(&mut self) {
         let size = self.cfg.canvas;
+        let total = self.devices.last().map(|d| d.range.end).unwrap_or(0);
         self.positions.clear();
+        self.positions.resize(total, (0.0, 0.0));
         for d in &self.devices {
-            let pl = d.settings.placement.unwrap_or_default();
-            self.positions.extend(canvas::place(&d.local, &pl).into_iter().map(|p| canvas::normalize(p, &size)));
+            for it in &d.items {
+                let pl = d.settings.item_placement(it.zone.as_deref()).unwrap_or_default();
+                for (i, p) in canvas::place(&it.local, &pl).into_iter().enumerate() {
+                    if let Some(slot) = self.positions.get_mut(d.range.start + it.leds.start + i) {
+                        *slot = canvas::normalize(p, &size);
+                    }
+                }
+            }
         }
         self.colors.resize(self.positions.len() * 3, 0);
         if let Some(a) = self.active.as_mut() {
@@ -526,7 +841,10 @@ impl Engine {
         for d in &mut self.devices {
             d.next_due = now;
             d.unchanged_since = None;
+            // Byte order or LED order may have changed: send even if the colors did not.
+            d.has_sent = false;
         }
+        self.wake();
     }
 
     fn mark_dirty(&mut self) {
@@ -608,6 +926,7 @@ impl Engine {
         self.active = Some(Active { id: id.to_string(), revision, instance, started: Instant::now() });
         self.active_error = load_error;
         self.error_backoff_until = None;
+        self.wake();
         if self.cfg.active_preset != id {
             self.cfg.active_preset = id.to_string();
             self.mark_dirty();
@@ -634,6 +953,10 @@ impl Engine {
             "version": env!("CARGO_PKG_VERSION"),
             "backend": { "id": self.backend.id(), "status": self.backend.status() },
             "paused": self.cfg.paused,
+            "sleeping": self.asleep,
+            "identify": self.identify.as_ref().map(|i| json!({ "device": i.device_key, "zone": i.zone })),
+            "native_hid": self.cfg.native_hid,
+            "static_gpu": self.cfg.static_gpu,
             "brightness": self.cfg.brightness,
             "active": self.active.as_ref().map(|a| json!({
                 "id": a.id,
@@ -677,13 +1000,26 @@ impl Engine {
                         "bus_label": d.info.bus.label(),
                         "location": d.info.location,
                         "led_count": d.info.led_count,
-                        "zones": d.info.zones.iter().map(|z| json!({"name": z.name, "count": z.count, "shape": z.shape})).collect::<Vec<_>>(),
+                        "zones": d.info.zones.iter().map(|z| {
+                            let s = d.settings.zones.get(&z.name);
+                            json!({
+                                "name": z.name,
+                                "display_name": s.and_then(|s| s.name.clone()),
+                                "count": z.count,
+                                "shape": z.shape,
+                                "reverse": s.map(|s| s.reverse).unwrap_or(false),
+                                "color_order": s.and_then(|s| s.color_order).unwrap_or_default(),
+                                "reversible": !matches!(z.shape, crate::model::ZoneShape::Matrix { .. } | crate::model::ZoneShape::Positions { .. }),
+                            })
+                        }).collect::<Vec<_>>(),
+                        "native": d.info.key.starts_with("native:"),
                         "enabled": d.settings.enabled,
                         "brightness": d.settings.brightness,
                         "fps_cap": d.fps_cap(self.force_fps),
                         "fps_auto": d.settings.fps_cap.is_none(),
-                        "fps_default": d.info.bus.default_fps(),
+                        "fps_default": d.info.default_fps(),
                         "placement": d.settings.placement,
+                        "split": d.settings.is_split(&d.info),
                         "offset": d.range.start,
                         "stats": {
                             "fps": (d.stats.fps * 10.0).round() / 10.0,
@@ -692,6 +1028,7 @@ impl Engine {
                             "errors": d.stats.errors,
                             "last_error": d.stats.last_error,
                             "idle": d.unchanged_since.map(|s| s.elapsed() >= IDLE_AFTER).unwrap_or(false),
+                            "held": d.held,
                         }
                     })
                 })
@@ -702,6 +1039,7 @@ impl Engine {
     pub fn update_device(&mut self, key: &str, patch: &Value) -> Result<Value, String> {
         let idx = self.devices.iter().position(|d| d.info.key == key).ok_or_else(|| format!("no device '{key}'"))?;
         let mut relayout = false;
+        let mut items_changed = false;
         {
             let d = &mut self.devices[idx];
             if let Some(v) = patch.get("enabled").and_then(|v| v.as_bool()) {
@@ -729,32 +1067,130 @@ impl Engine {
                 d.settings.placement = Some(pl.sanitized(&self.cfg.canvas));
                 relayout = true;
             }
+            if let Some(v) = patch.get("split") {
+                d.settings.split = if v.is_null() { None } else { Some(v.as_bool().ok_or("split must be true, false or null")?) };
+                items_changed = true;
+            }
+            if let Some(zs) = patch.get("zones") {
+                let zs = zs.as_object().ok_or("zones must be an object keyed by zone name")?;
+                for (name, zp) in zs {
+                    if !d.info.zones.iter().any(|z| &z.name == name) {
+                        return Err(format!("device '{key}' has no zone '{name}'"));
+                    }
+                    let entry = d.settings.zones.entry(name.clone()).or_default();
+                    if let Some(v) = zp.get("placement") {
+                        entry.placement = if v.is_null() {
+                            None
+                        } else {
+                            let pl: Placement = serde_json::from_value(v.clone()).map_err(|e| format!("zone placement: {e}"))?;
+                            Some(pl.sanitized(&self.cfg.canvas))
+                        };
+                        relayout = true;
+                    }
+                    if let Some(v) = zp.get("shape") {
+                        entry.shape = if v.is_null() { None } else { Some(serde_json::from_value(v.clone()).map_err(|e| format!("zone shape: {e}"))?) };
+                        items_changed = true;
+                    }
+                    if let Some(v) = zp.get("name") {
+                        entry.name = v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(64).collect());
+                        items_changed = true;
+                    }
+                    if let Some(v) = zp.get("reverse") {
+                        entry.reverse = v.as_bool().ok_or("reverse must be true or false")?;
+                        items_changed = true;
+                    }
+                    if let Some(v) = zp.get("color_order") {
+                        entry.color_order = if v.is_null() {
+                            None
+                        } else {
+                            let o: ColorOrder = serde_json::from_value(v.clone()).map_err(|_| "color_order must be one of RGB, RBG, GRB, GBR, BRG, BGR")?;
+                            (o != ColorOrder::Rgb).then_some(o)
+                        };
+                        items_changed = true;
+                    }
+                }
+                d.settings.prune_zones();
+            }
             d.next_due = Instant::now();
             self.cfg.devices.insert(key.to_string(), d.settings.clone());
         }
-        if relayout {
+        if items_changed {
+            self.refresh_items();
+        } else if relayout {
             self.relayout();
         }
+        self.wake();
         self.mark_dirty();
         Ok(self.devices_json()[idx].clone())
     }
 
     pub fn layout_json(&self) -> Value {
+        let mut items = Vec::new();
+        for d in &self.devices {
+            let eff_zone = |name: &str| d.info.zones.iter().find(|z| z.name == name);
+            for it in &d.items {
+                let (w, h) = canvas::local_bounds(&it.local);
+                let zone_cfg = it.zone.as_ref().and_then(|z| d.settings.zones.get(z));
+                let shape = match &it.zone {
+                    Some(z) => zone_cfg
+                        .and_then(|c| c.shape)
+                        .map(|c| c.shape())
+                        .or_else(|| eff_zone(z).map(|z| z.shape.clone())),
+                    None => None,
+                };
+                items.push(json!({
+                    "key": it.key,
+                    "device_key": d.info.key,
+                    "device_name": d.info.name,
+                    "zone": it.zone,
+                    "zone_name": zone_cfg.and_then(|c| c.name.clone()),
+                    "name": it.name,
+                    "kind": it.kind,
+                    "shape": shape.map(|s| match s {
+                        crate::model::ZoneShape::Single => "single",
+                        crate::model::ZoneShape::Linear => "linear",
+                        crate::model::ZoneShape::Ring => "ring",
+                        crate::model::ZoneShape::Matrix { .. } => "matrix",
+                        crate::model::ZoneShape::Positions { .. } => "positions",
+                    }),
+                    "shape_override": zone_cfg.and_then(|c| c.shape),
+                    "reverse": zone_cfg.map(|c| c.reverse).unwrap_or(false),
+                    "color_order": zone_cfg.and_then(|c| c.color_order).unwrap_or_default(),
+                    // Zones this item covers (one for a split channel), with their wiring settings.
+                    "zones": d.info.zones.iter()
+                        .filter(|z| z.count > 0 && it.zone.as_ref().map(|n| n == &z.name).unwrap_or(true))
+                        .map(|z| {
+                            let s = d.settings.zones.get(&z.name);
+                            json!({
+                                "name": z.name,
+                                "display_name": s.and_then(|s| s.name.clone()),
+                                "count": z.count,
+                                "reversible": !matches!(z.shape, crate::model::ZoneShape::Matrix { .. } | crate::model::ZoneShape::Positions { .. }),
+                                "reverse": s.map(|s| s.reverse).unwrap_or(false),
+                                "color_order": s.and_then(|s| s.color_order).unwrap_or_default(),
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                    "enabled": d.settings.enabled,
+                    "placement": d.settings.item_placement(it.zone.as_deref()).unwrap_or_default(),
+                    "bounds": [w, h],
+                    "offset": d.range.start + it.leds.start,
+                    "leds": it.local.iter().map(|p| [((p.0 * 10.0).round() / 10.0), ((p.1 * 10.0).round() / 10.0)]).collect::<Vec<_>>(),
+                }));
+            }
+        }
         json!({
             "canvas": self.cfg.canvas,
-            "devices": self.devices.iter().map(|d| {
-                let (w, h) = canvas::local_bounds(&d.local);
-                json!({
-                    "key": d.info.key,
-                    "name": d.info.name,
-                    "kind": d.info.kind,
-                    "enabled": d.settings.enabled,
-                    "placement": d.settings.placement.unwrap_or_default(),
-                    "bounds": [w, h],
-                    "offset": d.range.start,
-                    "leds": d.local.iter().map(|p| [((p.0 * 10.0).round() / 10.0), ((p.1 * 10.0).round() / 10.0)]).collect::<Vec<_>>(),
-                })
-            }).collect::<Vec<_>>(),
+            "devices": self.devices.iter().map(|d| json!({
+                "key": d.info.key,
+                "name": d.info.name,
+                "kind": d.info.kind,
+                "enabled": d.settings.enabled,
+                "split": d.settings.is_split(&d.info),
+                "split_auto": d.settings.split.is_none(),
+                "zones": d.info.zones.iter().filter(|z| z.count > 0).count(),
+            })).collect::<Vec<_>>(),
+            "items": items,
         })
     }
 
@@ -768,20 +1204,19 @@ impl Engine {
     pub fn auto_layout(&mut self) -> Value {
         for d in &mut self.devices {
             d.settings.placement = None;
+            for z in d.settings.zones.values_mut() {
+                z.placement = None;
+            }
+            d.settings.prune_zones();
         }
-        let infos: Vec<DeviceInfo> = self.devices.iter().map(|d| d.info.clone()).collect();
-        let pl = canvas::auto_layout(&infos, &self.cfg.canvas, &Default::default());
-        for d in &mut self.devices {
-            d.settings.placement = pl.get(&d.info.key).copied();
-            self.cfg.devices.insert(d.info.key.clone(), d.settings.clone());
-        }
-        self.relayout();
+        self.refresh_items();
         self.mark_dirty();
         self.layout_json()
     }
 
     pub fn frame_json(&self) -> Value {
-        json!({ "seq": self.frame_seq, "colors": base64(&self.colors) })
+        let t = self.active.as_ref().map(|a| self.last_render.saturating_duration_since(a.started).as_secs_f64());
+        json!({ "seq": self.frame_seq, "preset_time": t, "colors": base64(&self.colors) })
     }
 
     pub fn presets_json(&self) -> Value {
@@ -813,14 +1248,19 @@ impl Engine {
 
     pub fn set_params(&mut self, params: &ParamMap) -> Result<Value, String> {
         let a = self.active.as_mut().ok_or("no active preset")?;
+        // Switching back to the one-shot channel check must replay it, even
+        // when the previous pattern has been running for several minutes.
+        let restart = a.id == "test-pattern" && params.get("mode").is_some_and(|mode| {
+            Some(mode) != a.instance.params().get("mode")
+        });
         a.instance.set_params(&self.rt, params)?;
+        if restart {
+            a.started = Instant::now().max(self.last_render);
+        }
         let p = a.instance.params().clone();
         let id = a.id.clone();
         self.cfg.preset_params.insert(id, p.clone());
-        for d in &mut self.devices {
-            d.unchanged_since = None;
-            d.next_due = d.next_due.min(Instant::now());
-        }
+        self.wake();
         self.mark_dirty();
         Ok(serde_json::to_value(p).unwrap_or(Value::Null))
     }
@@ -845,7 +1285,10 @@ impl Engine {
     pub fn trigger(&mut self, x: f64, y: f64) -> Result<(), String> {
         let a = self.active.as_mut().ok_or("no active preset")?;
         let t = a.started.elapsed().as_secs_f64();
-        a.instance.trigger(&self.rt, x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), t).map_err(|e| e.to_string())
+        a.instance.trigger(&self.rt, x.clamp(0.0, 1.0), y.clamp(0.0, 1.0), t).map_err(|e| e.to_string())?;
+        // A click ripple is a moment of animation: held GPUs keep their color.
+        self.wake_devices(false);
+        Ok(())
     }
 
     pub fn preset_source(&self, id: &str) -> Result<Value, String> {
@@ -867,12 +1310,19 @@ impl Engine {
         Ok(json!({ "id": id, "path": path.display().to_string(), "loaded": e.module.is_some(), "error": e.error, "revision": e.revision }))
     }
 
+    /// Manually starts the backend's server (OpenRGB `--server`), e.g. when auto-start is off
+    /// or OpenRGB was closed after the daemon started.
+    pub fn start_server(&mut self) -> Result<Value, String> {
+        let msg = self.backend.start_server()?;
+        self.events.push(msg.clone());
+        self.next_poll = Instant::now();
+        Ok(json!({ "ok": true, "message": msg, "status": self.status_json() }))
+    }
+
     pub fn settings(&mut self, v: &Value) -> Result<Value, String> {
         if let Some(b) = v.get("brightness").and_then(|b| b.as_u64()) {
             self.cfg.brightness = b.min(100) as u8;
-            for d in &mut self.devices {
-                d.unchanged_since = None;
-            }
+            self.wake();
         }
         if let Some(p) = v.get("paused").and_then(|b| b.as_bool()) {
             self.cfg.paused = p;
@@ -881,8 +1331,17 @@ impl Engine {
                 d.has_sent = false;
                 d.next_due = Instant::now();
             }
+            self.wake();
+        }
+        if let Some(s) = v.get("static_gpu").and_then(|b| b.as_bool()) {
+            self.cfg.static_gpu = s;
+            self.wake();
         }
         let mut new_backend = false;
+        if let Some(n) = v.get("native_hid").and_then(|b| b.as_bool()) {
+            new_backend |= n != self.cfg.native_hid;
+            self.cfg.native_hid = n;
+        }
         if let Some(b) = v.get("backend") {
             let k: BackendKind = serde_json::from_value(b.clone()).map_err(|e| format!("backend: {e}"))?;
             new_backend |= k != self.cfg.backend;
@@ -904,6 +1363,7 @@ impl Engine {
             self.cfg.openrgb = cfg;
         }
         if new_backend {
+            self.identify = None;
             self.backend.shutdown();
             self.backend = make_backend(&self.cfg);
             self.next_poll = Instant::now();

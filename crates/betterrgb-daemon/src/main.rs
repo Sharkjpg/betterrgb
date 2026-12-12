@@ -6,6 +6,7 @@
 use betterrgb_daemon::api::ApiServer;
 use betterrgb_daemon::config::{BackendKind, Config};
 use betterrgb_daemon::engine::{self, Engine, EngineOptions};
+use betterrgb_daemon::hardware::{openrgb, openrgb_mgr::profile};
 use betterrgb_daemon::{log, paths, tray, VERSION};
 use std::path::PathBuf;
 
@@ -25,6 +26,10 @@ OPTIONS:
   --ephemeral                Do not write config.json (benchmarks/tests)
   --log-level <level>        error|warn|info|debug (default info)
   --log-file <file>          Append logs to a file
+  --rescan-hardware          Run a full OpenRGB detector scan now and re-prune detectors
+  --profile-openrgb          Measure OpenRGB CPU per device and per detector, print a
+                             ranked table and exit (quit the running daemon first)
+  --profile-secs <n>         Seconds per profiler measurement (default 5)
   -V, --version              Print version
   -h, --help                 Print this help
 ";
@@ -41,6 +46,9 @@ struct Args {
     ephemeral: bool,
     log_level: String,
     log_file: Option<PathBuf>,
+    rescan_hardware: bool,
+    profile_openrgb: bool,
+    profile_secs: f64,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -56,6 +64,9 @@ fn parse_args() -> Result<Args, String> {
         ephemeral: false,
         log_level: "info".into(),
         log_file: None,
+        rescan_hardware: false,
+        profile_openrgb: false,
+        profile_secs: 5.0,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -78,6 +89,9 @@ fn parse_args() -> Result<Args, String> {
             "--ephemeral" => a.ephemeral = true,
             "--log-level" => a.log_level = val("--log-level")?,
             "--log-file" => a.log_file = Some(val("--log-file")?.into()),
+            "--rescan-hardware" => a.rescan_hardware = true,
+            "--profile-openrgb" => a.profile_openrgb = true,
+            "--profile-secs" => a.profile_secs = val("--profile-secs")?.parse().map_err(|_| "bad --profile-secs")?,
             "-V" | "--version" => {
                 println!("betterrgb-daemon {VERSION}");
                 std::process::exit(0)
@@ -127,6 +141,25 @@ fn main() {
         std::process::exit(1)
     }
     let runtime = paths::runtime_file(&config_dir);
+    let managed_openrgb = config_dir.join("openrgb");
+    if args.profile_openrgb {
+        if let Some(port) = already_running(&runtime) {
+            eprintln!("error: the BetterRGB daemon is running (port {port}); quit it from the tray first, the profiler needs OpenRGB to itself");
+            std::process::exit(1)
+        }
+        let cfg = Config::load(&config_dir.join("config.json"));
+        let opts = profile::ProfileOptions { cfg: cfg.openrgb, managed_dir: managed_openrgb, secs: args.profile_secs };
+        match profile::run(opts) {
+            Ok(table) => {
+                print!("{table}");
+                std::process::exit(0)
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1)
+            }
+        }
+    }
     if let Some(port) = already_running(&runtime) {
         log::info(&format!("BetterRGB daemon already running on port {port}"));
         // Behave like a tray click: open the UI of the running instance.
@@ -149,6 +182,12 @@ fn main() {
     }
     if let Some(p) = &args.preset {
         cfg.active_preset = p.clone();
+    }
+
+    // OpenRGB runs with BetterRGB's own config dir (see hardware::openrgb_mgr).
+    openrgb::set_managed_dir(managed_openrgb);
+    if args.rescan_hardware {
+        openrgb::request_rescan();
     }
 
     let presets_dir = paths::resolve_presets_dir(args.presets_dir.clone(), &config_dir);

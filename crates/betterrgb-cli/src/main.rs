@@ -28,6 +28,13 @@ DAEMON CLIENT:
   pause | resume                     Blank / resume lighting
   brightness <0-100>                 Global brightness
   device <key> [--enable|--disable] [--fps <n|auto>] [--brightness <0-100>]
+         [--zone <name> [--reverse|--forward] [--color-order <RGB|GRB|BRG|...>]]
+                                     Per-device settings; --zone ones apply to one channel
+  identify <key> [zone] [--seconds s] Light only that device/channel for a few seconds
+                                     (first LED green, last LED red); `identify --stop`
+  resync                             Re-take direct mode and resend lighting (after another
+                                     RGB app interfered)
+  start-openrgb                      Start the OpenRGB SDK server now (when it is not running)
   shutdown                           Stop the daemon
 ";
 
@@ -85,6 +92,9 @@ fn run(args: &[String]) -> Result<i32, String> {
             daemon_print(api("POST", "/api/settings", Some(json!({ "brightness": v.min(100) })))?)
         }
         "device" => device_cmd(rest),
+        "identify" => identify_cmd(rest),
+        "resync" => daemon_print(api("POST", "/api/resync", None)?),
+        "start-openrgb" => daemon_print(api("POST", "/api/openrgb/start", None)?),
         "shutdown" => daemon_print(api("POST", "/api/shutdown", None)?),
         o => Err(format!("unknown command '{o}' (see --help)")),
     }
@@ -392,6 +402,8 @@ fn presets_cmd() -> Result<i32, String> {
 fn device_cmd(args: &[String]) -> Result<i32, String> {
     let key = args.first().ok_or("device needs a device key (see `betterrgb-cli devices`)")?;
     let mut patch = serde_json::Map::new();
+    let mut zone_patch = serde_json::Map::new();
+    let mut zone: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -410,12 +422,49 @@ fn device_cmd(args: &[String]) -> Result<i32, String> {
                 i += 1;
                 patch.insert("brightness".into(), json!(args.get(i).and_then(|s| s.parse::<u8>().ok()).ok_or("bad --brightness")?));
             }
+            "--zone" => {
+                i += 1;
+                zone = Some(args.get(i).ok_or("--zone needs a zone name")?.clone());
+            }
+            "--reverse" | "--forward" => {
+                zone_patch.insert("reverse".into(), json!(args[i] == "--reverse"));
+            }
+            "--color-order" => {
+                i += 1;
+                let v = args.get(i).ok_or("--color-order needs RGB, RBG, GRB, GBR, BRG or BGR")?.to_ascii_uppercase();
+                zone_patch.insert("color_order".into(), json!(v));
+            }
             o => return Err(format!("unknown option {o}")),
         }
         i += 1;
     }
+    if !zone_patch.is_empty() {
+        let z = zone.ok_or("--reverse/--forward/--color-order need --zone <name> (see `betterrgb-cli devices`)")?;
+        let mut zones = serde_json::Map::new();
+        zones.insert(z, Value::Object(zone_patch));
+        patch.insert("zones".into(), Value::Object(zones));
+    }
     let path = format!("/api/devices/{}", percent_encode(key));
     daemon_print(api("PATCH", &path, Some(Value::Object(patch)))?)
+}
+
+fn identify_cmd(args: &[String]) -> Result<i32, String> {
+    if args.first().map(|s| s.as_str()) == Some("--stop") {
+        return daemon_print(api("POST", "/api/identify/stop", None)?);
+    }
+    let key = args.first().ok_or("identify needs a device key (see `betterrgb-cli devices`)")?;
+    let mut body = json!({ "device": key });
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--seconds" {
+            i += 1;
+            body["seconds"] = json!(args.get(i).and_then(|s| s.parse::<f64>().ok()).ok_or("bad --seconds")?);
+        } else {
+            body["zone"] = json!(args[i]);
+        }
+        i += 1;
+    }
+    daemon_print(api("POST", "/api/identify", Some(body))?)
 }
 
 fn percent_encode(s: &str) -> String {

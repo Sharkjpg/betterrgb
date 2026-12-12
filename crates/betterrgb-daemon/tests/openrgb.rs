@@ -325,3 +325,32 @@ fn reports_disconnected_without_server() {
     assert!(!matches!(b.status(), BackendStatus::Connected { .. }));
     assert!(b.update_leds(0, &[0, 0, 0]).is_err());
 }
+
+#[test]
+fn start_server_is_a_no_op_when_already_connected() {
+    let srv = FakeServer::start(rig());
+    let mut b = backend(srv.port);
+    poll_until(&mut b, |b| b.devices().len() == 3);
+    let msg = b.start_server().expect("connected server counts as running");
+    assert!(msg.contains("already running"), "{msg}");
+}
+
+#[test]
+fn start_server_refuses_remote_hosts() {
+    let mut b = OpenRgbSdkBackend::new(OpenRgbConfig { host: "192.0.2.10".into(), autostart: false, ..Default::default() });
+    let e = b.start_server().unwrap_err();
+    assert!(e.contains("192.0.2.10"), "{e}");
+}
+
+#[test]
+fn start_server_reports_a_missing_executable_even_with_autostart_off() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut b = OpenRgbSdkBackend::new(OpenRgbConfig {
+        port,
+        autostart: false,
+        executable: "definitely-not-openrgb-betterrgb-test.exe".into(),
+        ..Default::default()
+    });
+    let e = b.start_server().unwrap_err();
+    assert!(e.contains("could not start OpenRGB"), "{e}");
+}
