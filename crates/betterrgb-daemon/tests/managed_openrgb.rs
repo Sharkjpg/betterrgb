@@ -140,7 +140,9 @@ fn fake_openrgb(args: Vec<String>) -> ! {
     writeln!(runs, "{} {}", if debug { "scan" } else { "normal" }, found.len()).unwrap();
     drop(runs);
 
-    std::thread::sleep(Duration::from_millis(300)); // "detection"
+    // "Detection"; `fake_slow` makes it outlast the backend's first reconnect attempts.
+    let slow = dir.join("fake_slow").exists();
+    std::thread::sleep(Duration::from_millis(if slow { 3000 } else { 300 }));
     let l = TcpListener::bind(("127.0.0.1", port)).expect("fake OpenRGB port");
     static UPDATES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     for st in l.incoming() {
@@ -358,6 +360,23 @@ fn dirty_frames_are_dropped() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+fn explicit_start_never_spawns_a_second_openrgb() {
+    let root = temp_dir("double");
+    let managed = root.join("openrgb");
+    std::fs::create_dir_all(&managed).unwrap();
+    std::fs::write(managed.join("fake_slow"), b"").unwrap();
+    let port = free_port();
+    let mut b = backend(port, &managed);
+    b.start_server().unwrap(); // the Start OpenRGB button / the profiler
+    connect(&mut b, 3);
+    std::thread::sleep(Duration::from_millis(500));
+    // A duplicate auto-start while the first server was still detecting would add a line.
+    assert_eq!(runs(&managed), ["scan 3", "normal 3"], "exactly one OpenRGB per launch");
+    drop(b);
+    assert!(port_closed(port));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 fn fake_daemon() -> ! {
     let port: u16 = std::env::var("BRGB_FAKE_PORT").unwrap().parse().unwrap();
     let dir = PathBuf::from(std::env::var("BRGB_FAKE_DAEMON").unwrap());
@@ -491,6 +510,7 @@ fn main() {
         ("dirty_frames_are_dropped", dirty_frames_are_dropped),
         ("static_effect_sends_nothing_after_the_first_frame", static_effect_sends_nothing_after_the_first_frame),
         ("openrgb_dies_with_a_killed_daemon", openrgb_dies_with_a_killed_daemon),
+        ("explicit_start_never_spawns_a_second_openrgb", explicit_start_never_spawns_a_second_openrgb),
         ("profiler_runs_and_restores_config", profiler_runs_and_restores_config),
     ];
     let mut failed = 0;

@@ -607,6 +607,11 @@ impl OpenRgbSdkBackend {
             return;
         }
         self.autostart_tried = true;
+        // A server we started is still detecting devices (port not open yet): never start a
+        // second one, it would fail on the busy port or leave the first one orphaned.
+        if self.child_running() {
+            return;
+        }
         if let Err(e) = self.spawn_server() {
             crate::log::warn(&e);
         }
@@ -616,7 +621,13 @@ impl OpenRgbSdkBackend {
     fn child_running(&mut self) -> bool {
         match self.child.as_mut().map(|c| c.try_wait()) {
             Some(Ok(None)) => true,
-            Some(_) => {
+            Some(r) => {
+                let how = match r {
+                    Ok(Some(s)) => format!("{s}"),
+                    Err(e) => e.to_string(),
+                    Ok(None) => unreachable!(),
+                };
+                crate::log::warn(&format!("the OpenRGB server BetterRGB started has exited ({how})"));
                 self.child = None;
                 false
             }
@@ -697,6 +708,8 @@ impl OpenRgbSdkBackend {
             orgb_proc::kill_with_parent(&mut cmd);
         }
         self.spawned_at = std::time::SystemTime::now();
+        // Started on purpose (auto-start, Start button, restart): auto-start must not add another.
+        self.autostart_tried = true;
         match cmd.spawn() {
             Ok(child) => {
                 if self.cfg.stop_on_exit {

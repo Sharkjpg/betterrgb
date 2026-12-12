@@ -170,7 +170,7 @@ pub fn run(opts: ProfileOptions) -> Result<String, String> {
     let mut b = OpenRgbSdkBackend::new(cfg).with_managed_dir(Some(opts.managed_dir.clone())).with_fixed_config();
     eprintln!("starting OpenRGB headless with {} ...", m.json_path().display());
     b.start_server()?;
-    let mut pid = wait_connected(&mut b, Duration::from_secs(90))?;
+    let pid = wait_connected(&mut b, Duration::from_secs(90))?;
     let settle = Duration::from_secs(2);
     std::thread::sleep(settle);
 
@@ -188,18 +188,28 @@ pub fn run(opts: ProfileOptions) -> Result<String, String> {
     }
 
     let mut per_det = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     for (k, det) in detectors.iter().enumerate() {
         eprintln!("detector {}/{}: disabling '{det}', restarting OpenRGB ...", k + 1, detectors.len());
         let mut j = json.clone();
         detectors_mut(&mut j).insert(det.clone(), serde_json::Value::Bool(false));
         m.save_json(&j).map_err(|e| e.to_string())?;
-        b.restart_server()?;
-        pid = wait_connected(&mut b, Duration::from_secs(90))?;
-        std::thread::sleep(settle);
-        let n = b.devices().len();
-        let i = idle(pid, secs)?;
-        let a = animate(&mut b, pid, None, secs)?;
-        per_det.push((det.clone(), n, i, a));
+        let run = |b: &mut OpenRgbSdkBackend| -> Result<(usize, Measure, Measure), String> {
+            b.restart_server()?;
+            let pid = wait_connected(b, Duration::from_secs(90))?;
+            std::thread::sleep(settle);
+            let n = b.devices().len();
+            let i = idle(pid, secs)?;
+            let a = animate(b, pid, None, secs)?;
+            Ok((n, i, a))
+        };
+        match run(&mut b) {
+            Ok((n, i, a)) => per_det.push((det.clone(), n, i, a)),
+            Err(e) => {
+                eprintln!("  '{det}' skipped: {e}");
+                failed.push(format!("{det}: {e}"));
+            }
+        }
     }
     b.shutdown();
 
@@ -260,6 +270,10 @@ pub fn run(opts: ProfileOptions) -> Result<String, String> {
             a.cpu,
             base_anim.cpu - a.cpu
         );
+    }
+    for f in &failed {
+        out += &format!("  not measured: {f}
+");
     }
     if let Some((name, cpu)) = per_dev.first().map(|(d, mm)| (d.0.clone(), mm.cpu)).filter(|(_, c)| *c >= 0.1) {
         out += &format!(
