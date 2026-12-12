@@ -77,7 +77,22 @@ fn rig(fan_leds: usize, strip_leds: usize, gpu_leds: usize, kb: (u32, u32, bool)
     v
 }
 
-pub const PROFILES: &[&str] = &["default", "bench500"];
+/// An ARGB hub like the 16-channel controllers OpenRGB exposes: one device, one linear zone
+/// per channel (fans included), some channels empty. Plus a GPU.
+fn hub_rig() -> Vec<DeviceInfo> {
+    let mut zones = Vec::new();
+    let mut start = 0;
+    for (name, n) in [("Channel A1", 8), ("Channel A2", 8), ("Channel A3", 8), ("Channel A4", 0), ("Channel A8", 38), ("Channel B1", 40), ("Channel B2", 40)] {
+        zones.push(Zone { name: name.into(), shape: ZoneShape::Linear, start, count: n });
+        start += n;
+    }
+    let mut hub = DeviceInfo::new("mock:argb-hub", "ARGB Hub", DeviceKind::LedStrip, Bus::Usb, zones);
+    hub.vendor = "Mock ARGB".into();
+    hub.location = "HID: mock-argb-hub".into();
+    vec![hub, dev("gpu-bar", "GPU Light Bar", "Mock GPU", DeviceKind::Gpu, Bus::Smbus, "I2C: /dev/i2c-mock, address 0x49", linear("Logo Bar", 22))]
+}
+
+pub const PROFILES: &[&str] = &["default", "bench500", "hub"];
 
 impl MockBackend {
     pub fn new(profile: &str) -> Result<Self, HwError> {
@@ -86,6 +101,8 @@ impl MockBackend {
             "default" => rig(16, 60, 22, (6, 18, true), 0),
             // 3x24 + 144 + 36 + 126 keys + 122 rear = 500 LEDs
             "bench500" => rig(24, 144, 36, (6, 21, false), 122),
+            // 3x8 fans + 38 + 40 + 40 strips on one hub = 142, + 22 GPU = 164 LEDs
+            "hub" => hub_rig(),
             other => return Err(HwError(format!("unknown mock profile '{other}' (available: {PROFILES:?})"))),
         };
         let frames = devices.iter().map(|d| vec![0u8; d.led_count * 3]).collect();

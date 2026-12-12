@@ -22,6 +22,30 @@ export default function Gallery({
   const [selected, setSelected] = useState<string | null>(null);
   const [params, setParams] = useState<Params>({});
   const canvases = useRef(new Map<string, HTMLCanvasElement>());
+  const grid = useRef<HTMLDivElement>(null);
+  // Cards currently on screen: only these are rendered by the daemon.
+  const [onScreen, setOnScreen] = useState<Set<string>>(new Set());
+  const observer = useRef<IntersectionObserver | null>(null);
+  useEffect(() => {
+    const io = new IntersectionObserver(
+      (entries) => {
+        setOnScreen((prev) => {
+          const next = new Set(prev);
+          for (const e of entries) {
+            const id = (e.target as HTMLElement).dataset.preset;
+            if (!id) continue;
+            if (e.isIntersecting) next.add(id);
+            else next.delete(id);
+          }
+          return next.size === prev.size && [...next].every((x) => prev.has(x)) ? prev : next;
+        });
+      },
+      { root: grid.current, rootMargin: "120px 0px" },
+    );
+    observer.current = io;
+    canvases.current.forEach((c) => io.observe(c));
+    return () => io.disconnect();
+  }, []);
 
   const load = () => get<PresetInfo[]>("/api/presets").then(setPresets).catch(() => {});
   useEffect(() => {
@@ -53,9 +77,13 @@ export default function Gallery({
     if (!q) return true;
     return [p.name, p.id, p.description ?? "", p.category ?? "", ...p.tags].join(" ").toLowerCase().includes(q);
   });
-  const visibleKey = visible.map((p) => p.id).join(",");
+  const visibleKey = visible
+    .filter((p) => onScreen.has(p.id))
+    .map((p) => p.id)
+    .join(",");
 
-  // Live thumbnails: the daemon renders every visible preset at 40x24 "LEDs" ~8 times per second.
+  // Live thumbnails: the daemon renders the presets whose cards are on screen at 40x24 "LEDs"
+  // ~8 times per second. Cards scrolled out of view (or filtered out) cost nothing.
   useEffect(() => {
     if (!visibleKey) return;
     let stop = false;
@@ -147,7 +175,7 @@ export default function Gallery({
             </button>
           ))}
         </div>
-        <div className="grid flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-3 overflow-y-auto pr-1 pb-2">
+        <div ref={grid} className="grid flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-3 overflow-y-auto pr-1 pb-2">
           {visible.map((p) => {
             const isActive = p.id === activeId;
             const isSel = p.id === sel?.id;
@@ -160,9 +188,14 @@ export default function Gallery({
               >
                 <div className="relative aspect-[5/3] overflow-hidden bg-black">
                   <canvas
+                    data-preset={p.id}
                     ref={(el) => {
-                      if (el) canvases.current.set(p.id, el);
-                      else canvases.current.delete(p.id);
+                      const old = canvases.current.get(p.id);
+                      if (old && old !== el) observer.current?.unobserve(old);
+                      if (el) {
+                        canvases.current.set(p.id, el);
+                        if (old !== el) observer.current?.observe(el);
+                      } else canvases.current.delete(p.id);
                     }}
                     width={PW}
                     height={PH}

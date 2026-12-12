@@ -5,15 +5,20 @@ return {
     category = "Utility",
     tags = { "test", "layout", "calibration", "utility" },
     author = "BetterRGB",
-    description = "Position-coded colors and sweeps to verify that devices sit where they really are.",
+    description = "Select to run red, green, blue, then a layout gradient (red increases right, green down). Reselect to replay the RGB check.",
   },
   controls = {
-    { id = "mode", type = "dropdown", label = "Pattern", options = { "XY gradient", "Horizontal sweep", "Vertical sweep", "Checkerboard", "White" }, default = "XY gradient" },
+    { id = "mode", type = "dropdown", label = "Pattern", options = { "RGB check + XY", "XY gradient", "Horizontal sweep", "Vertical sweep", "Checkerboard", "White" }, default = "RGB check + XY" },
     { id = "speed", type = "slider", label = "Sweep speed", min = 0.05, max = 1, step = 0.05, default = 0.25 },
   },
   render = function(x, y, t, p, s)
     local m = p.mode
-    if m == "Horizontal sweep" then
+    if m == "RGB check + XY" then
+      -- One pass, then a static gradient so unchanged frames can idle.
+      if t < 1 then return 1, 0, 0 end
+      if t < 2 then return 0, 1, 0 end
+      if t < 3 then return 0, 0, 1 end
+    elseif m == "Horizontal sweep" then
       local d = math.abs(x - brgb.fract(t * p.speed))
       local k = math.max(0, 1 - d * 25)
       return k, k, k

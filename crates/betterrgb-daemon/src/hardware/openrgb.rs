@@ -449,12 +449,35 @@ impl OpenRgbSdkBackend {
         }
     }
 
+    fn is_local(&self) -> bool {
+        matches!(self.cfg.host.as_str(), "127.0.0.1" | "localhost" | "::1")
+    }
+
     fn autostart(&mut self) {
-        if !self.cfg.autostart || self.autostart_tried || !matches!(self.cfg.host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+        if !self.cfg.autostart || self.autostart_tried || !self.is_local() {
             return;
         }
         self.autostart_tried = true;
-        let Some(exe) = self.find_executable() else { return };
+        if let Err(e) = self.spawn_server() {
+            crate::log::warn(&e);
+        }
+    }
+
+    /// True while a server we started is still running (it may still be detecting devices).
+    fn child_running(&mut self) -> bool {
+        match self.child.as_mut().map(|c| c.try_wait()) {
+            Some(Ok(None)) => true,
+            Some(_) => {
+                self.child = None;
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Spawns `openrgb --server --server-port <port>` and schedules a prompt reconnect.
+    fn spawn_server(&mut self) -> Result<String, String> {
+        let exe = self.find_executable().ok_or("OpenRGB executable not found")?;
         let mut cmd = Command::new(&exe);
         cmd.args(["--server", "--server-port", &self.cfg.port.to_string()])
             .stdin(Stdio::null())
@@ -468,16 +491,18 @@ impl OpenRgbSdkBackend {
         }
         match cmd.spawn() {
             Ok(child) => {
-                crate::log::info(&format!("started OpenRGB server: {exe} --server --server-port {}", self.cfg.port));
+                let msg = format!("started OpenRGB server: {exe} --server --server-port {}", self.cfg.port);
+                crate::log::info(&msg);
                 self.child = Some(child);
                 self.status = BackendStatus::Connecting { detail: "starting OpenRGB server (device detection can take a few seconds)".into() };
                 // OpenRGB needs a moment to open its port.
                 self.next_attempt = Instant::now() + Duration::from_millis(1500);
                 self.backoff = Duration::from_millis(1000);
+                Ok(msg)
             }
-            Err(e) => {
-                crate::log::warn(&format!("could not start OpenRGB ('{exe}'): {e}"));
-            }
+            Err(e) => Err(format!(
+                "could not start OpenRGB ('{exe}'): {e}. Set the OpenRGB executable path in Devices if it is not installed in a standard location."
+            )),
         }
     }
 }
@@ -558,6 +583,35 @@ impl HardwareBackend for OpenRgbSdkBackend {
             self.disconnect(msg);
         }
         r
+    }
+
+    fn start_server(&mut self) -> Result<String, String> {
+        if self.conn.is_some() {
+            return Ok("OpenRGB server is already running".into());
+        }
+        if !self.is_local() {
+            return Err(format!("OpenRGB is set to {}; start the server on that machine", self.cfg.host));
+        }
+        if self.child_running() {
+            // Started earlier but not reachable yet: just retry the connection now.
+            self.next_attempt = Instant::now();
+            return Ok("OpenRGB server is already starting (device detection can take a few seconds)".into());
+        }
+        self.spawn_server()
+    }
+
+    fn resync(&mut self) -> Result<String, String> {
+        let n = self.devices.len();
+        let conn = self.conn.as_mut().ok_or("not connected to OpenRGB")?;
+        for i in 0..n {
+            if let Err(e) = conn.send(i as u32, pkt::SET_CUSTOM_MODE, &[]) {
+                let msg = format!("re-applying direct mode failed: {e}");
+                self.devices.clear();
+                self.disconnect(msg.clone());
+                return Err(msg);
+            }
+        }
+        Ok(format!("re-applied direct mode on {n} OpenRGB device{}", if n == 1 { "" } else { "s" }))
     }
 
     fn shutdown(&mut self) {

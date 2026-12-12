@@ -1,7 +1,9 @@
 //! Hardware abstraction. Every backend (OpenRGB SDK, mock, future native drivers) implements
 //! [`HardwareBackend`]; the engine never talks to devices directly.
 
+pub mod composite;
 pub mod mock;
+pub mod native;
 pub mod openrgb;
 
 use crate::model::DeviceInfo;
@@ -62,6 +64,19 @@ pub trait HardwareBackend {
     /// Optional: the last colors actually held by the hardware (mock backend). Used by tests.
     fn last_frame(&self, _device: usize) -> Option<&[u8]> {
         None
+    }
+
+    /// Starts the helper server this backend talks to, on the user's request (OpenRGB:
+    /// `openrgb --server`). Returns a short message for the UI.
+    fn start_server(&mut self) -> Result<String, String> {
+        Err(format!("the {} backend has no server to start", self.id()))
+    }
+
+    /// Takes the hardware back after another RGB program changed it: re-applies direct/custom
+    /// mode where the backend has one. The engine then re-sends the current frame to every
+    /// device. Returns a short message for the UI.
+    fn resync(&mut self) -> Result<String, String> {
+        Ok(format!("{}: nothing to re-apply", self.id()))
     }
 
     /// Called before the daemon exits (e.g. to stop an auto-started OpenRGB server).

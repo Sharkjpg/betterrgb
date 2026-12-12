@@ -1,0 +1,118 @@
+//! Combines the main backend (OpenRGB) with natively driven devices into one device list.
+//! Index `i < primary count` goes to the main backend (minus devices the native side drives),
+//! the rest to [`NativeBackend`].
+
+use super::native::{handled_natively, NativeBackend};
+use super::{BackendStatus, HardwareBackend, HwError, PollResult};
+use crate::model::DeviceInfo;
+use std::time::Instant;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Src {
+    Primary(usize),
+    Native(usize),
+}
+
+pub struct CompositeBackend {
+    primary: Box<dyn HardwareBackend>,
+    native: NativeBackend,
+    devices: Vec<DeviceInfo>,
+    map: Vec<Src>,
+}
+
+impl CompositeBackend {
+    pub fn new(primary: Box<dyn HardwareBackend>, native: NativeBackend) -> Self {
+        let mut c = CompositeBackend { primary, native, devices: Vec::new(), map: Vec::new() };
+        c.rebuild();
+        c
+    }
+
+    fn rebuild(&mut self) {
+        self.devices.clear();
+        self.map.clear();
+        let native_present = !self.native.devices().is_empty();
+        for (i, d) in self.primary.devices().iter().enumerate() {
+            if native_present && handled_natively(&d.name, &d.location) {
+                continue;
+            }
+            self.devices.push(d.clone());
+            self.map.push(Src::Primary(i));
+        }
+        for (i, d) in self.native.devices().iter().enumerate() {
+            self.devices.push(d.clone());
+            self.map.push(Src::Native(i));
+        }
+    }
+}
+
+impl HardwareBackend for CompositeBackend {
+    fn id(&self) -> &'static str {
+        self.primary.id()
+    }
+
+    fn poll(&mut self, now: Instant) -> PollResult {
+        let a = self.primary.poll(now) == PollResult::DevicesChanged;
+        let b = self.native.poll(now);
+        if a || b {
+            self.rebuild();
+            PollResult::DevicesChanged
+        } else {
+            PollResult::Idle
+        }
+    }
+
+    fn status(&self) -> BackendStatus {
+        let n = self.native.devices().len();
+        if n == 0 {
+            return self.primary.status();
+        }
+        let extra = format!(" + {n} native HID device{}", if n == 1 { "" } else { "s" });
+        match self.primary.status() {
+            BackendStatus::Connected { detail } => BackendStatus::Connected { detail: detail + &extra },
+            BackendStatus::Connecting { detail } => BackendStatus::Connecting { detail: detail + &extra },
+            BackendStatus::Disconnected { detail } => BackendStatus::Disconnected { detail: detail + &extra },
+        }
+    }
+
+    fn devices(&self) -> &[DeviceInfo] {
+        &self.devices
+    }
+
+    fn update_leds(&mut self, device: usize, rgb: &[u8]) -> Result<(), HwError> {
+        match self.map.get(device) {
+            Some(Src::Primary(i)) => self.primary.update_leds(*i, rgb),
+            Some(Src::Native(i)) => self.native.update_leds(*i, rgb),
+            None => Err(HwError(format!("no device {device}"))),
+        }
+    }
+
+    fn last_frame(&self, device: usize) -> Option<&[u8]> {
+        match self.map.get(device)? {
+            Src::Primary(i) => self.primary.last_frame(*i),
+            Src::Native(i) => self.native.last_frame(*i),
+        }
+    }
+
+    fn start_server(&mut self) -> Result<String, String> {
+        self.primary.start_server()
+    }
+
+    fn resync(&mut self) -> Result<String, String> {
+        let a = self.primary.resync();
+        let n = self.native.resync();
+        let mut msg = a.clone().unwrap_or_else(|e| e);
+        if n > 0 {
+            msg += &format!("; re-sent {n} native device{}", if n == 1 { "" } else { "s" });
+        }
+        if a.is_err() && n == 0 {
+            Err(msg)
+        } else {
+            Ok(msg)
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.native.shutdown();
+        self.primary.shutdown();
+    }
+}

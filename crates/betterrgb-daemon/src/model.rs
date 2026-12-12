@@ -64,6 +64,9 @@ pub enum ZoneShape {
     Ring,
     /// Grid; `map[row * width + col]` = LED index within the zone, or `u32::MAX` for no LED.
     Matrix { width: u32, height: u32, map: Vec<u32> },
+    /// Exact LED positions in zone-local units (about 14 units per keyboard key), one per LED.
+    /// Used by native drivers that know the physical layout (e.g. key rectangles).
+    Positions { points: Vec<[f32; 2]> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,9 +89,18 @@ pub struct DeviceInfo {
     pub location: String,
     pub zones: Vec<Zone>,
     pub led_count: usize,
+    /// Frame-rate cap when the user has not set one. `None` = the bus default. Native drivers
+    /// set this for devices whose writes are slow (a K686 Pro frame takes ~11 ms on the wire).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fps: Option<u32>,
 }
 
 impl DeviceInfo {
+    /// The frame-rate cap used when the user has not set one.
+    pub fn default_fps(&self) -> u32 {
+        self.default_fps.unwrap_or_else(|| self.bus.default_fps())
+    }
+
     pub fn new(key: impl Into<String>, name: impl Into<String>, kind: DeviceKind, bus: Bus, zones: Vec<Zone>) -> Self {
         let led_count = zones.iter().map(|z| z.start + z.count).max().unwrap_or(0);
         DeviceInfo {
@@ -100,6 +112,7 @@ impl DeviceInfo {
             location: String::new(),
             zones,
             led_count,
+            default_fps: None,
         }
     }
 }
