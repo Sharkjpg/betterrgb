@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2
+
+- Restored the title bar and minimize, maximize, restore, and close controls on Windows.
+- BetterRGB now restarts a local OpenRGB server after it exits when autostart is enabled.
+  Automatic launches are spaced at least 30 seconds apart to avoid rapid restarts.
+
 ## 0.2.1
 
 - Reduced render time for Nebula and Fire while preserving their noise layers and controls.

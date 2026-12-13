@@ -1,0 +1,17 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "BetterRGB",
+        "width": 1280,
+        "height": 852,
+        "minWidth": 980,
+        "minHeight": 672,
+        "center": true,
+        "decorations": false,
+        "backgroundColor": "#07080d"
+      }
+    ]
+  }
+}

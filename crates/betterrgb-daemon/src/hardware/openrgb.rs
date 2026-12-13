@@ -388,7 +388,7 @@ pub struct OpenRgbSdkBackend {
     next_attempt: Instant,
     backoff: Duration,
     child: Option<Child>,
-    autostart_tried: bool,
+    last_launch: Option<Instant>,
     last_poll: Instant,
     payload: Vec<u8>,
     /// Last colors sent per device index: identical frames are not sent again.
@@ -419,7 +419,7 @@ impl OpenRgbSdkBackend {
             next_attempt: Instant::now(),
             backoff: Duration::from_millis(500),
             child: None,
-            autostart_tried: false,
+            last_launch: None,
             last_poll: Instant::now() - Duration::from_secs(1),
             payload: Vec::new(),
             last_sent: Vec::new(),
@@ -609,10 +609,13 @@ impl OpenRgbSdkBackend {
     }
 
     fn autostart(&mut self) {
-        if !self.cfg.autostart || self.autostart_tried || !self.is_local() {
+        if !self.cfg.autostart || !self.is_local() {
             return;
         }
-        self.autostart_tried = true;
+        // Limit repeated launches when detection or startup keeps failing.
+        if self.last_launch.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
         // A server we started is still detecting devices (port not open yet): never start a
         // second one, it would fail on the busy port or leave the first one orphaned.
         if self.child_running() {
@@ -699,6 +702,7 @@ impl OpenRgbSdkBackend {
 
     /// Spawns a headless `openrgb --server` and schedules a prompt reconnect.
     fn spawn_server(&mut self) -> Result<String, String> {
+        self.last_launch = Some(Instant::now());
         let exe = self.find_executable().ok_or("OpenRGB executable not found")?;
         let (config_dir, scan) = self.prepare_launch(&exe);
         let args = orgb_proc::server_args(self.cfg.port, config_dir.as_deref(), scan);
@@ -715,7 +719,6 @@ impl OpenRgbSdkBackend {
         }
         self.spawned_at = std::time::SystemTime::now();
         // Started on purpose (auto-start, Start button, restart): auto-start must not add another.
-        self.autostart_tried = true;
         match cmd.spawn() {
             Ok(child) => {
                 if self.cfg.stop_on_exit {
