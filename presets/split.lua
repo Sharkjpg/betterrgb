@@ -23,9 +23,11 @@ return {
     if p.divider == 1 then return brgb.rgb(p.color_1) end
     -- Measure from the left for a vertical divider and from the top for a horizontal one.
     local position = p.direction == "Vertical" and x or y
-    -- An LED exactly on an interior divider belongs to the second color. LED coordinates are
-    -- single precision (0.7 arrives as 0.69999999), so the margin absorbs that rounding.
-    if position < p.divider - 1e-6 then return brgb.rgb(p.color_1) end
+    -- LED coordinates are single precision (0.7 arrives as 0.69999999), so round the divider the
+    -- same way; a vector component is single precision. The comparison can then stay strict.
+    local divider = vector.create(p.divider, 0, 0).x
+    -- An LED exactly on an interior divider belongs to the second color.
+    if position < divider then return brgb.rgb(p.color_1) end
     return brgb.rgb(p.color_2)
   end,
 }

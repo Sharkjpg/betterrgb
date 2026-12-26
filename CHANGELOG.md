@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New static Border preset frames the canvas with adjustable thickness and separate border and interior colors.
 - `betterrgb-cli random-preset` switches to a random preset, for use on a hotkey. It never picks
   the active preset or the diagnostic Test Pattern.
 - New static Stripes preset: hard-edged bands of two to four colors for flags and team colors, with

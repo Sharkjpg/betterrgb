@@ -207,8 +207,8 @@ fn validator_catches_nan_and_slowness() {
     assert!(r.errors.iter().any(|e| e.contains("too slow")), "{:?}", r.errors);
 }
 
-/// Render Split with distinct test colors to detect blending or ignored controls.
-fn split_frame(direction: &str, divider: f64, t: f64, points: &[(f32, f32)]) -> Vec<[u8; 3]> {
+/// Instantiate Split with distinct test colors to detect blending or ignored controls.
+fn split_instance(direction: &str, divider: f64, points: &[(f32, f32)]) -> (PresetRuntime, PresetInstance) {
     // Load the bundled preset so a missing library entry fails the test.
     let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "split").expect("split is built in").1;
     let rt = PresetRuntime::new().unwrap();
@@ -223,11 +223,23 @@ fn split_frame(direction: &str, divider: f64, t: f64, points: &[(f32, f32)]) -> 
     params.insert("divider".into(), ParamValue::Number(divider));
     let mut inst = rt.instantiate(&module, &params).unwrap();
     inst.set_positions(&rt, points).unwrap();
-    inst.render_range(&rt, t, 0, points.len()).unwrap();
+    // The runtime owns the VM behind the instance, so both are handed to the caller.
+    (rt, inst)
+}
+
+/// Render one frame at time `t` on an existing Split instance.
+fn split_render(rt: &PresetRuntime, inst: &mut PresetInstance, t: f64, len: usize) -> Vec<[u8; 3]> {
+    inst.render_range(rt, t, 0, len).unwrap();
     // Compare complete RGB triples for each LED.
     let mut out = Vec::new();
     inst.read_rgb(&mut out);
     out.chunks(3).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+/// Render the first frame of a fresh Split instance.
+fn split_frame(direction: &str, divider: f64, points: &[(f32, f32)]) -> Vec<[u8; 3]> {
+    let (rt, mut inst) = split_instance(direction, divider, points);
+    split_render(&rt, &mut inst, 0.0, points.len())
 }
 
 /// LEDs crossing the quarter mark in opposite directions, which tells the axes apart, plus both edges.
@@ -238,28 +250,42 @@ const SPLIT_POINTS: [(f32, f32); 5] = [(0.0, 1.0), (0.24, 0.26), (0.25, 0.25), (
 fn split_respects_orientation_and_exact_divider() {
     let red = [255, 0, 0];
     let blue = [0, 0, 255];
-    assert_eq!(split_frame("Vertical", 0.25, 0.0, &SPLIT_POINTS), [red, red, blue, blue, blue]);
-    assert_eq!(split_frame("Horizontal", 0.25, 0.0, &SPLIT_POINTS), [blue, blue, blue, red, red]);
+    assert_eq!(split_frame("Vertical", 0.25, &SPLIT_POINTS), [red, red, blue, blue, blue]);
+    assert_eq!(split_frame("Horizontal", 0.25, &SPLIT_POINTS), [blue, blue, blue, red, red]);
+}
+
+#[test]
+/// The closest coordinate below a divider takes the first color; the divider itself takes the second.
+fn split_divider_is_strict_at_coordinate_precision() {
+    let red = [255, 0, 0];
+    let blue = [0, 0, 255];
+    // The slider keeps the double-precision number while the coordinate is single precision.
     // 0.7 has no exact binary form: as single precision it is slightly below the slider's value.
-    assert_eq!(split_frame("Vertical", 0.7, 0.0, &[(0.7, 0.0)]), [blue]);
-    assert_eq!(split_frame("Horizontal", 0.7, 0.0, &[(0.0, 0.7)]), [blue]);
+    for (slider, divider) in [(0.25, 0.25_f32), (0.7, 0.7_f32)] {
+        // Step one single-precision value down, the smallest gap two LED positions can have.
+        let below = divider.next_down();
+        assert_eq!(split_frame("Vertical", slider, &[(below, 0.0), (divider, 0.0)]), [red, blue], "{divider}");
+        assert_eq!(split_frame("Horizontal", slider, &[(0.0, below), (0.0, divider)]), [red, blue], "{divider}");
+    }
 }
 
 #[test]
 /// Both endpoints fill every LED, including coordinates zero and one on either axis.
 fn split_endpoints_fill_the_canvas() {
     for direction in ["Vertical", "Horizontal"] {
-        assert_eq!(split_frame(direction, 0.0, 0.0, &SPLIT_POINTS), [[0, 0, 255]; 5]);
-        assert_eq!(split_frame(direction, 1.0, 0.0, &SPLIT_POINTS), [[255, 0, 0]; 5]);
+        assert_eq!(split_frame(direction, 0.0, &SPLIT_POINTS), [[0, 0, 255]; 5]);
+        assert_eq!(split_frame(direction, 1.0, &SPLIT_POINTS), [[255, 0, 0]; 5]);
     }
 }
 
 #[test]
-/// Compare a two-color frame at both offsets used by the daemon's STATIC_PROBES.
+/// Consecutive renders on one instance, at the daemon's STATIC_PROBES offsets, must not change.
 fn split_is_static() {
-    let first = split_frame("Vertical", 0.25, 0.0, &SPLIT_POINTS);
+    // Reusing the instance exposes state carried from one frame to the next.
+    let (rt, mut inst) = split_instance("Vertical", 0.25, &SPLIT_POINTS);
+    let first = split_render(&rt, &mut inst, 0.0, SPLIT_POINTS.len());
     for t in [7.31, 1234.567] {
-        assert_eq!(first, split_frame("Vertical", 0.25, t, &SPLIT_POINTS), "frame changed at {t} s");
+        assert_eq!(first, split_render(&rt, &mut inst, t, SPLIT_POINTS.len()), "frame changed at {t} s");
     }
 }
 
@@ -462,5 +488,49 @@ fn spotlight_is_static() {
     let first = spotlight_frame(&[], 0.0, &row);
     for t in [7.31, 1234.567] {
         assert_eq!(first, spotlight_frame(&[], t, &row), "frame changed at {t} s");
+    }
+}
+
+/// Render four edge midpoints, two inset LEDs and the center with distinct custom colors.
+fn border_frame(thickness: f64, t: f64) -> Vec<[u8; 3]> {
+    // Load the bundled preset so a missing library entry or an update hook fails the test.
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "border").expect("border is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("border", src).unwrap();
+    assert!(!m.has_update(), "an update hook would keep the daemon rendering");
+
+    // Override both defaults to catch ignored or reversed color controls.
+    let mut params = ParamMap::new();
+    params.insert("color_border".into(), ParamValue::Color(Rgb::new(255, 0, 0)));
+    params.insert("color_interior".into(), ParamValue::Color(Rgb::new(0, 0, 255)));
+    params.insert("thickness".into(), ParamValue::Number(thickness));
+    let mut inst = rt.instantiate(&m, &params).unwrap();
+
+    // The inset LEDs test the inclusive quarter-width boundary and a point just beyond it.
+    let positions = [(0.0, 0.5), (1.0, 0.5), (0.5, 0.0), (0.5, 1.0), (0.75, 0.5), (0.5, 0.74), (0.5, 0.5)];
+    inst.set_positions(&rt, &positions).unwrap();
+    inst.render_range(&rt, t, 0, positions.len()).unwrap();
+    // Compare complete RGB triples in LED order.
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    out.chunks(3).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+#[test]
+/// Widening the border reaches the inset LEDs and eventually fills the canvas.
+fn border_covers_all_edges_and_respects_thickness() {
+    let edge = [255, 0, 0];
+    let fill = [0, 0, 255];
+    assert_eq!(border_frame(0.01, 0.0), [edge, edge, edge, edge, fill, fill, fill]);
+    assert_eq!(border_frame(0.25, 0.0), [edge, edge, edge, edge, edge, fill, fill]);
+    assert_eq!(border_frame(0.5, 0.0), [edge; 7]);
+}
+
+#[test]
+/// Both colors must remain unchanged at each of the daemon's static probe offsets.
+fn border_is_static() {
+    let first = border_frame(0.1, 0.0);
+    for t in [7.31, 1234.567] {
+        assert_eq!(first, border_frame(0.1, t), "frame changed at {t} s");
     }
 }
