@@ -1,4 +1,5 @@
 -- Candle: soft amber candlelight with a slow, uneven flicker and an occasional gentle dip.
+-- The preset table the runtime loads: gallery metadata, user controls and the per-frame callbacks.
 return {
   meta = {
     name = "Candle",

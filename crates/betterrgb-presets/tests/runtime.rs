@@ -235,11 +235,13 @@ fn candle_frames(strength: f64, floor: f64) -> Vec<Vec<u8>> {
 }
 
 #[test]
+/// With flicker strength 0, every LED must keep the full base color in every frame, even though the minimum brightness is only 0.3.
 fn candle_is_steady_without_flicker() {
     assert!(candle_frames(0.0, 0.3).iter().flatten().all(|&v| v == 255));
 }
 
 #[test]
+/// At full strength the flicker must dim visibly, respect the minimum brightness, vary along the row and never strobe.
 fn candle_flickers_smoothly_above_minimum_brightness() {
     let frames = candle_frames(1.0, 0.6);
     let min = *frames.iter().flatten().min().unwrap();
