@@ -436,6 +436,7 @@ fn device_row(d: &Value) -> String {
         d["bus_label"].as_str().unwrap_or(""),
         format!("{:.0}/{}", d["stats"]["fps"].as_f64().unwrap_or(0.0), d["fps_cap"]),
         d["brightness"].to_string(),
+        // The ON column reads "yes" only for an explicit `true`; a missing or non-boolean `enabled` shows as "no".
         if d["enabled"].as_bool().unwrap_or(false) { "yes" } else { "no" },
         d["name"].as_str().unwrap_or(""),
     )
