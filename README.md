@@ -85,6 +85,10 @@ betterrgb-cli preview presets/aurora.lua           # animated preview in the ter
 betterrgb-cli status | devices | presets
 betterrgb-cli set-preset plasma speed=1.5
 betterrgb-cli device mock:gpu-bar --fps 10 --brightness 60
+betterrgb-cli brightness                           # show overall brightness
+betterrgb-cli brightness 40                        # set it (0-100)
+betterrgb-cli brightness +10                       # brighter, for a hotkey (stops at 100)
+betterrgb-cli brightness -10                       # dimmer (stops at 0)
 
 betterrgb-daemon --help
 betterrgb-daemon --rescan-hardware                 # force a new OpenRGB detector scan
