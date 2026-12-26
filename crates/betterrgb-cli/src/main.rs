@@ -248,6 +248,8 @@ fn preview(args: &[String]) -> Result<i32, String> {
             "--cols" => cols = next(i)?.parse().map_err(|_| "bad --cols")?,
             "--rows" => rows = next(i)?.parse().map_err(|_| "bad --rows")?,
             "--set" => params.extend(parse_kv(&[next(i)?])?),
+            // Any other option is a typo; accepting it as a file name would silently ignore it.
+            f if f.starts_with("--") => return Err(format!("unknown option {f}")),
             f => {
                 file = Some(f.to_string());
                 i += 1;
@@ -594,7 +596,7 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
 // Unit tests for argument parsing, table rows and the random preset choice; they need no running daemon.
 #[cfg(test)]
 mod tests {
-    use super::{brightness_target, device_row, random_preset};
+    use super::{brightness_target, device_row, preview, random_preset};
     use serde_json::json;
 
     /// Runs the parser on a single argument with the given current brightness.
@@ -642,6 +644,13 @@ mod tests {
             "fps_cap": 30, "brightness": 5, "enabled": true, "name": "Fan" });
         let want = format!("{:<34} {:>5}  {:<10} {:>6} {:>4}% {:>4}  {}", "k", "8", "USB", "0/30", "5", "yes", "Fan");
         assert_eq!(device_row(&d), want);
+    }
+
+    #[test]
+    // A mistyped option must stop the preview instead of being taken as the file name.
+    fn preview_rejects_unknown_option() {
+        let args = ["--second".to_string(), "3".to_string(), "x.lua".to_string()];
+        assert_eq!(preview(&args), Err("unknown option --second".to_string()));
     }
 
     const IDS: [&str; 5] = ["aurora", "fire", "plasma", "test-pattern", "wave"];
