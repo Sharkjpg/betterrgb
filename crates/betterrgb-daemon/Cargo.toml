@@ -28,6 +28,8 @@ tray = ["dep:ksni", "dep:tray-icon"]
 
 [dependencies]
 betterrgb-presets = { path = "../betterrgb-presets" }
+# Local wall-clock time (time zone and daylight saving) for quiet hours.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde.workspace = true
 serde_json.workspace = true
 tiny_http = { version = "0.12", default-features = false }

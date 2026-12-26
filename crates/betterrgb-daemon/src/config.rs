@@ -201,6 +201,11 @@ pub struct Config {
     /// brightness, parameters or device settings change), then are left alone. GPU lighting
     /// writes are the most expensive in OpenRGB, so this keeps its CPU near idle.
     pub static_gpu: bool,
+    /// Optional daily dark window, `{"start": "HH:MM", "end": "HH:MM"}` in local time. Kept as raw
+    /// JSON so a malformed entry cannot fail the whole file, and is saved back as the user wrote it.
+    /// Read it through [`Config::quiet_window`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<serde_json::Value>,
 }
 
 impl Default for Config {
@@ -220,11 +225,47 @@ impl Default for Config {
             ui_executable: String::new(),
             native_hid: true,
             static_gpu: false,
+            quiet_hours: None,
         }
     }
 }
 
+/// Minutes since midnight of a strict 24-hour "HH:MM" string.
+fn parse_hhmm(s: &str) -> Option<u16> {
+    let (h, m) = s.split_once(':')?;
+    // Exactly two digits each: rejects "7:00", "+7:00" and trailing seconds.
+    if [h, m].iter().any(|p| p.len() != 2 || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    let (h, m): (u16, u16) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+/// Whether `now` lies in the window from `start` (inclusive) to `end` (exclusive), all in
+/// minutes since midnight. Equal bounds are an empty window.
+pub fn in_quiet_window(now: u16, start: u16, end: u16) -> bool {
+    if start <= end {
+        now >= start && now < end
+    } else {
+        // The window crosses midnight: it is the evening part or the morning part.
+        now >= start || now < end
+    }
+}
+
 impl Config {
+    /// The quiet-hours window as (start, end) minutes since midnight. `Ok(None)` when not
+    /// configured, `Err` with the reason when the entry cannot be used.
+    pub fn quiet_window(&self) -> Result<Option<(u16, u16)>, String> {
+        let Some(v) = &self.quiet_hours else { return Ok(None) };
+        // A missing or non-string bound is reported the same way as a badly formatted one.
+        let bound = |key: &str| v.get(key).and_then(|x| x.as_str()).and_then(parse_hhmm).ok_or_else(|| format!("'{key}' must be a time \"HH:MM\""));
+        let (start, end) = (bound("start")?, bound("end")?);
+        if start == end {
+            return Err("'start' and 'end' are equal".into());
+        }
+        Ok(Some((start, end)))
+    }
+
     pub fn load(path: &Path) -> Config {
         match std::fs::read_to_string(path) {
             Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {

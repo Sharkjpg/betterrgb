@@ -254,6 +254,7 @@ name = "betterrgb-daemon"
 version = "0.2.2"
 dependencies = [
  "betterrgb-presets",
+ "chrono",
  "ksni",
  "serde",
  "serde_json",

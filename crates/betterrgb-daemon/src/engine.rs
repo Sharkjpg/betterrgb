@@ -17,9 +17,11 @@
 //!   until something changes (preset, parameters, layout, brightness, trigger, devices).
 //! * Identify: lights one device or channel (first LED green, last red, the rest pulsing
 //!   white) and blacks out everything else for a few seconds, to find it physically.
+//! * Quiet hours: during the configured local-time window every enabled device is sent black once
+//!   and no preset is rendered. The clock is read every 30 s, so a boundary takes effect within that.
 
 use crate::canvas::{self, CanvasSize, Placement};
-use crate::config::{BackendKind, ColorOrder, Config, DeviceSettings};
+use crate::config::{in_quiet_window, BackendKind, ColorOrder, Config, DeviceSettings};
 use crate::hardware::composite::CompositeBackend;
 use crate::hardware::mock::MockBackend;
 use crate::hardware::native::NativeBackend;
@@ -30,6 +32,7 @@ use crate::util::{apply_brightness, base64};
 use betterrgb_presets::{
     LibraryChange, ParamMap, PresetError, PresetInstance, PresetLibrary, PresetModule, PresetRuntime,
 };
+use chrono::Timelike;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -48,6 +51,8 @@ const CONFIG_SAVE_DELAY: Duration = Duration::from_secs(1);
 const MAX_CONSECUTIVE_HW_ERRORS: u32 = 30;
 const IDENTIFY_FPS: f64 = 20.0;
 pub const IDENTIFY_DEFAULT_SECS: f64 = 6.0;
+/// How often the local time is compared with the quiet-hours window.
+const QUIET_CHECK: Duration = Duration::from_secs(30);
 /// Times added to the current preset time when checking whether a preset is static.
 /// Static GPU lighting: how far into a preset the held frame is taken (lets fade-ins finish).
 const HOLD_AFTER: f64 = 1.0;
@@ -134,6 +139,19 @@ impl DeviceSlot {
     }
 }
 
+impl DeviceSlot {
+    /// The hardware already shows an all-black frame of this device's size.
+    fn shows_black(&self) -> bool {
+        self.has_sent && self.last_sent.len() == self.range.len() * 3 && self.last_sent.iter().all(|&b| b == 0)
+    }
+}
+
+/// Local wall-clock time as minutes since midnight.
+fn local_minutes() -> u16 {
+    let t = chrono::Local::now().time();
+    (t.hour() * 60 + t.minute()) as u16
+}
+
 /// A running "identify" highlight.
 struct Identify {
     device_key: String,
@@ -211,6 +229,13 @@ pub struct Engine {
     pub stats: EngineStats,
     shutdown: bool,
     events: Vec<String>,
+    /// Validated quiet-hours window in minutes since midnight; `None` = feature off.
+    quiet_window: Option<(u16, u16)>,
+    /// Currently inside the window.
+    quiet: bool,
+    next_quiet_check: Instant,
+    /// Source of the local time, replaceable so tests need not wait for the real clock.
+    clock: Box<dyn Fn() -> u16 + Send>,
 }
 
 pub fn make_backend(cfg: &Config) -> Box<dyn HardwareBackend> {
@@ -250,6 +275,11 @@ impl Engine {
             opts.presets_dir.display()
         ));
         let backend = make_backend(&cfg);
+        // Validated once here, so a bad entry warns once and only turns this feature off.
+        let quiet_window = cfg.quiet_window().unwrap_or_else(|why| {
+            crate::log::warn(&format!("quiet_hours ignored: {why}"));
+            None
+        });
         let now = Instant::now();
         let mut e = Engine {
             cfg,
@@ -281,6 +311,10 @@ impl Engine {
             stats: EngineStats::default(),
             shutdown: false,
             events: Vec::new(),
+            quiet_window,
+            quiet: false,
+            next_quiet_check: now,
+            clock: Box::new(local_minutes),
         };
         let id = e.cfg.active_preset.clone();
         if e.activate(&id, None).is_err() {
@@ -320,6 +354,11 @@ impl Engine {
         crate::log::info("engine stopped");
     }
 
+    /// Replaces the local-time source (minutes since midnight) used for quiet hours.
+    pub fn set_clock(&mut self, clock: impl Fn() -> u16 + Send + 'static) {
+        self.clock = Box::new(clock);
+    }
+
     pub fn request_shutdown(&mut self) {
         self.shutdown = true;
     }
@@ -333,8 +372,22 @@ impl Engine {
         if let Some(p) = &self.previews {
             w = w.min(p.last_used + PREVIEW_TTL);
         }
+        // Wake for the next boundary check even when nothing is rendered.
+        if self.quiet_window.is_some() {
+            w = w.min(self.next_quiet_check);
+        }
         if let Some(id) = &self.identify {
             return w.min(id.next).min(id.until);
+        }
+        // In quiet hours only devices still waiting for their black frame need a wake-up; the
+        // stale due times of the others would otherwise spin the loop. Pause has its own path.
+        if self.quiet && !self.cfg.paused {
+            for d in &self.devices {
+                if d.settings.enabled && !d.range.is_empty() && !d.shows_black() {
+                    w = w.min(d.next_due);
+                }
+            }
+            return w;
         }
         if self.asleep {
             return w;
@@ -380,7 +433,102 @@ impl Engine {
             self.studio = None;
             self.rt.collect_garbage();
         }
+        self.check_quiet_hours(now);
         self.render(now);
+    }
+
+    /// Reads the clock at most every [`QUIET_CHECK`] and applies window transitions.
+    fn check_quiet_hours(&mut self, now: Instant) {
+        let Some((start, end)) = self.quiet_window else { return };
+        if now < self.next_quiet_check {
+            return;
+        }
+        self.next_quiet_check = now + QUIET_CHECK;
+        let quiet = in_quiet_window((self.clock)(), start, end);
+        if quiet == self.quiet {
+            return;
+        }
+        self.quiet = quiet;
+        if quiet {
+            // Entering: blank the UI preview now; `render_quiet` blanks the hardware.
+            self.colors.iter_mut().for_each(|c| *c = 0);
+            self.frame_seq += 1;
+            for d in &mut self.devices {
+                d.stats.fps = 0.0;
+                d.stats.window_start = None;
+            }
+        } else {
+            // Leaving: forget what was sent so every device (including static presets, held
+            // GPUs and a paused blackout) gets one fresh frame.
+            for d in &mut self.devices {
+                d.has_sent = false;
+            }
+            self.paused_blackout_sent = false;
+            self.wake();
+        }
+    }
+
+    /// Sends black to every enabled device that does not show it yet, within its rate limit.
+    fn render_quiet(&mut self, now: Instant) {
+        for i in 0..self.devices.len() {
+            let force = self.force_fps;
+            let d = &mut self.devices[i];
+            // Nothing to do for disabled or LED-less devices, ones already dark, or ones whose
+            // rate limit has not elapsed yet (they are picked up on a later tick).
+            if !d.settings.enabled || d.range.is_empty() || d.shows_black() || now < d.next_due {
+                continue;
+            }
+            d.next_due = now + Duration::from_secs_f64(1.0 / d.fps_cap(force) as f64);
+            let bytes = d.range.start * 3..d.range.end * 3;
+            self.tmp.clear();
+            self.tmp.resize(bytes.len(), 0);
+            // An identify highlight may have left the preview lit.
+            if let Some(c) = self.colors.get_mut(bytes) {
+                c.fill(0);
+            }
+            self.send_frame(i);
+            self.frame_seq += 1;
+        }
+        self.persist_disabled();
+    }
+
+    /// Writes `self.tmp` to device `i`, keeping statistics and disabling a device that keeps failing.
+    fn send_frame(&mut self, i: usize) {
+        let d = &mut self.devices[i];
+        match self.backend.update_leds(i, &self.tmp) {
+            Ok(()) => {
+                d.last_sent.clear();
+                d.last_sent.extend_from_slice(&self.tmp);
+                d.has_sent = true;
+                d.stats.frames_sent += 1;
+                d.stats.consecutive_errors = 0;
+            }
+            Err(e) => {
+                d.stats.errors += 1;
+                d.stats.consecutive_errors += 1;
+                d.stats.last_error = Some(e.0.clone());
+                if d.stats.consecutive_errors >= MAX_CONSECUTIVE_HW_ERRORS {
+                    d.settings.enabled = false;
+                    let msg = format!("'{}' disabled after {} failed updates: {}", d.info.name, MAX_CONSECUTIVE_HW_ERRORS, e.0);
+                    crate::log::warn(&msg);
+                    self.events.push(msg);
+                }
+            }
+        }
+    }
+
+    /// Persists devices that were auto-disabled.
+    fn persist_disabled(&mut self) {
+        let disabled: Vec<(String, DeviceSettings)> = self
+            .devices
+            .iter()
+            .filter(|d| !d.settings.enabled && self.cfg.devices.get(&d.info.key).map(|s| s.enabled).unwrap_or(true))
+            .map(|d| (d.info.key.clone(), d.settings.clone()))
+            .collect();
+        for (k, s) in disabled {
+            self.cfg.devices.insert(k, s);
+            self.mark_dirty();
+        }
     }
 
     fn render(&mut self, now: Instant) {
@@ -408,6 +556,11 @@ impl Engine {
                 }
                 self.colors.iter_mut().for_each(|c| *c = 0);
             }
+            return;
+        }
+        // Quiet hours: no preset rendering, so this comes before back-off and static sleep.
+        if self.quiet {
+            self.render_quiet(now);
             return;
         }
         if let Some(until) = self.error_backoff_until {
@@ -492,30 +645,13 @@ impl Engine {
             if changed {
                 d.unchanged_since = None;
                 self.static_checked = false;
-                match self.backend.update_leds(i, &self.tmp) {
-                    Ok(()) => {
-                        d.last_sent.clear();
-                        d.last_sent.extend_from_slice(&self.tmp);
-                        d.has_sent = true;
-                        d.stats.frames_sent += 1;
-                        d.stats.consecutive_errors = 0;
-                    }
-                    Err(e) => {
-                        d.stats.errors += 1;
-                        d.stats.consecutive_errors += 1;
-                        d.stats.last_error = Some(e.0.clone());
-                        if d.stats.consecutive_errors >= MAX_CONSECUTIVE_HW_ERRORS {
-                            d.settings.enabled = false;
-                            let msg = format!("'{}' disabled after {} failed updates: {}", d.info.name, MAX_CONSECUTIVE_HW_ERRORS, e.0);
-                            crate::log::warn(&msg);
-                            self.events.push(msg);
-                        }
-                    }
-                }
+                self.send_frame(i);
             } else {
                 d.stats.frames_skipped += 1;
                 d.unchanged_since.get_or_insert(now);
             }
+            // Re-borrowed: `send_frame` needs the whole engine.
+            let d = &mut self.devices[i];
             if d.holds(static_gpu) && t >= HOLD_AFTER && d.has_sent && d.last_sent == self.tmp {
                 d.held = true;
                 d.stats.fps = 0.0;
@@ -545,17 +681,7 @@ impl Engine {
                 d.next_due = now + interval;
             }
         }
-        // Persist devices that were auto-disabled.
-        let disabled: Vec<(String, DeviceSettings)> = self
-            .devices
-            .iter()
-            .filter(|d| !d.settings.enabled && self.cfg.devices.get(&d.info.key).map(|s| s.enabled).unwrap_or(true))
-            .map(|d| (d.info.key.clone(), d.settings.clone()))
-            .collect();
-        for (k, s) in disabled {
-            self.cfg.devices.insert(k, s);
-            self.mark_dirty();
-        }
+        self.persist_disabled();
         if !self.static_checked && self.all_idle(now) {
             self.static_checked = true;
             if self.preset_is_static(t) {
