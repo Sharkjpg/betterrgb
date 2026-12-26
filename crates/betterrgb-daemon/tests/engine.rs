@@ -295,6 +295,17 @@ fn builtin_gradient_puts_the_engine_to_sleep() {
     assert!(e.is_asleep());
 }
 
+#[test]
+/// The shipped Stripes preset is classified as static too, so the daemon stops rendering it.
+fn builtin_stripes_puts_the_engine_to_sleep() {
+    let src = betterrgb_presets::BUILTIN_PRESETS.iter().find(|(id, _)| *id == "stripes").unwrap().1;
+    let dir = temp_presets(&[("stripes", src)]);
+    let mut e = engine("stripes", &dir);
+    // As above: 3 s of virtual time is past the 2 s idle period.
+    run_for(&mut e, Instant::now(), 0, 3000);
+    assert!(e.is_asleep());
+}
+
 fn evals(e: &Engine, key: &str) -> u64 {
     let s = stats(e, key);
     s.frames_sent + s.frames_skipped

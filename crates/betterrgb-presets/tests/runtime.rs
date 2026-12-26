@@ -296,3 +296,60 @@ fn gradient_is_static_and_follows_the_angle() {
         assert_eq!(right, gradient_frame(0.0, 1.0, t), "frame changed at {t} s");
     }
 }
+
+/// Renders the built-in Stripes preset at time `t` with `sliders` set over the defaults. Returns one
+/// digit per position: the number (1-4) of the color control that lit it, or 0 for a blended color.
+fn stripes_frame(sliders: &[(&str, f64)], t: f64, positions: &[(f32, f32)]) -> String {
+    const COLORS: [[u8; 3]; 4] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]];
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "stripes").expect("stripes is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("stripes", src).unwrap();
+    assert!(!m.has_update(), "an update hook would keep the daemon rendering");
+    let mut params: ParamMap = sliders.iter().map(|(id, v)| (id.to_string(), ParamValue::Number(*v))).collect();
+    // Give each color control its own known color, so a rendered LED can be traced back to its control.
+    for (i, [r, g, b]) in COLORS.into_iter().enumerate() {
+        params.insert(format!("color_{}", i + 1), ParamValue::Color(Rgb::new(r, g, b)));
+    }
+    let mut inst = rt.instantiate(&m, &params).unwrap();
+    inst.set_positions(&rt, positions).unwrap();
+    inst.render_range(&rt, t, 0, positions.len()).unwrap();
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    // Only an exact match counts as a stripe color, so any blending shows up as 0.
+    out.chunks(3).map(|c| COLORS.iter().position(|k| k == c).map_or(0, |i| i + 1).to_string()).collect()
+}
+
+#[test]
+/// Three equal hard-edged bands by default, the sequence twice at repeat 2, and vertical at 90 degrees.
+fn stripes_bands_follow_repeat_and_angle() {
+    // Points just either side of 1/3 and 2/3 prove the bands are equal and unblended.
+    let thirds = [(0.0, 0.5), (0.33, 0.5), (0.34, 0.5), (0.66, 0.5), (0.67, 0.5), (1.0, 0.5)];
+    assert_eq!(stripes_frame(&[], 0.0, &thirds), "112233");
+    // One point in the middle of each sixth of the canvas.
+    let sixths: Vec<_> = (0..6).map(|i| ((i as f32 + 0.5) / 6.0, 0.5)).collect();
+    assert_eq!(stripes_frame(&[("repeats", 2.0)], 0.0, &sixths), "123123");
+    // At 90 degrees only y matters: the first two points share a band despite opposite x.
+    let column = [(0.0, 0.1), (1.0, 0.1), (0.5, 0.5), (0.5, 0.9)];
+    assert_eq!(stripes_frame(&[("angle", 90.0)], 0.0, &column), "1123");
+}
+
+#[test]
+/// The far edge gets the last used color for every count and repeat, never the first or an unused one.
+fn stripes_far_edge_keeps_the_last_color() {
+    for (count, last) in [(2.0, "2"), (3.0, "3"), (4.0, "4")] {
+        for repeats in 1..=8 {
+            let sliders = [("count", count), ("repeats", repeats as f64)];
+            assert_eq!(stripes_frame(&sliders, 0.0, &[(1.0, 0.5)]), last, "{sliders:?}");
+        }
+    }
+}
+
+#[test]
+/// Frames are identical at the offsets the daemon probes (`STATIC_PROBES`) to classify a static preset.
+fn stripes_are_static() {
+    let row: Vec<_> = (0..=20).map(|i| (i as f32 / 20.0, 0.3)).collect();
+    let first = stripes_frame(&[("angle", 30.0)], 0.0, &row);
+    for t in [7.31, 1234.567] {
+        assert_eq!(first, stripes_frame(&[("angle", 30.0)], t, &row), "frame changed at {t} s");
+    }
+}
