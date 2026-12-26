@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New static Gradient preset blends two colors at an adjustable angle and softness.
+- New Candle preset with a calm, warm flicker for evening lighting.
+- `betterrgb-cli brightness` shows, sets or steps overall brightness (`+10` / `-10`), for hotkeys.
+- Optional daily quiet hours turn all lighting off: set
+  `"quiet_hours": {"start": "23:00", "end": "07:00"}` in the config file.
+- `betterrgb-cli devices` columns line up under their headers, and `preview` rejects unknown
+  options instead of ignoring them.
 - New static Border preset frames the canvas with adjustable thickness and separate border and interior colors.
 - `betterrgb-cli random-preset` switches to a random preset, for use on a hotkey. It never picks
   the active preset or the diagnostic Test Pattern.
