@@ -634,16 +634,19 @@ mod tests {
     }
 
     #[test]
+    // A repeat would make a hotkey press look like it did nothing.
     fn random_preset_never_returns_active() {
         assert!(!picks(Some("fire")).contains(&"fire"));
     }
 
     #[test]
+    // The diagnostic pattern stays out even though it is in the list.
     fn random_preset_never_returns_test_pattern() {
         assert!(!picks(Some("fire")).contains(&"test-pattern"));
     }
 
     #[test]
+    // The exclusions and the seed mixing must not make any normal preset unreachable.
     fn random_preset_reaches_every_other_id() {
         let seen = picks(Some("fire"));
         assert!(["aurora", "plasma", "wave"].iter().all(|id| seen.contains(id)));
