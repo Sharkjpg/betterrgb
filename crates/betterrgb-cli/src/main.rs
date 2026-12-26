@@ -383,6 +383,7 @@ fn brightness_target(args: &[String], current: u8) -> Result<Option<u8>, String>
         return Err(HINT.into());
     }
     let n: u32 = digits.parse().map_err(|_| HINT)?;
+    // No sign means the number is the new percentage itself rather than a step.
     if sign == 0 {
         // Absolute values are rejected, not clamped, so a typo never changes the lights.
         return u8::try_from(n).ok().filter(|v| *v <= 100).map(Some).ok_or_else(|| HINT.into());
@@ -391,6 +392,7 @@ fn brightness_target(args: &[String], current: u8) -> Result<Option<u8>, String>
     Ok(Some((i64::from(current) + sign * i64::from(n)).clamp(0, 100) as u8))
 }
 
+// Runs the brightness command: reads the daemon's current level and writes a new one if asked.
 fn brightness_cmd(args: &[String]) -> Result<i32, String> {
     // Validate before contacting the daemon, so bad input is reported even when it is not running.
     brightness_target(args, 0)?;
@@ -547,6 +549,7 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
+// Unit tests for the brightness argument parser; they need no running daemon.
 #[cfg(test)]
 mod tests {
     use super::brightness_target;
@@ -557,6 +560,7 @@ mod tests {
     }
 
     #[test]
+    // No argument only queries, while bare numbers, including both ends, are taken as given.
     fn brightness_absolute_and_query() {
         assert_eq!(brightness_target(&[], 70), Ok(None));
         assert_eq!(one("0", 70), Ok(Some(0)));
@@ -565,6 +569,7 @@ mod tests {
     }
 
     #[test]
+    // Signed values move from the current level and stop at 0 and 100, even for huge steps.
     fn brightness_steps_and_clamps() {
         assert_eq!(one("+10", 40), Ok(Some(50)));
         assert_eq!(one("-10", 40), Ok(Some(30)));
@@ -577,7 +582,9 @@ mod tests {
     }
 
     #[test]
+    // Out-of-range, empty and malformed values must all be errors, so the lights are never changed.
     fn brightness_rejects_bad_input() {
+        // Each entry is one kind of mistake, tried alone against a mid-range brightness.
         for bad in ["101", "300", "", "+", "-", "abc", "+x", "+-5", "4.5", " 40", "é"] {
             assert!(one(bad, 50).is_err(), "{bad:?} was accepted");
         }
