@@ -311,6 +311,7 @@ impl Engine {
             stats: EngineStats::default(),
             shutdown: false,
             events: Vec::new(),
+            // Start outside quiet hours with a check already due, so the first tick reads the local clock.
             quiet_window,
             quiet: false,
             next_quiet_check: now,
@@ -445,10 +446,12 @@ impl Engine {
         }
         self.next_quiet_check = now + QUIET_CHECK;
         let quiet = in_quiet_window((self.clock)(), start, end);
+        // Only a change between inside and outside the window needs any action.
         if quiet == self.quiet {
             return;
         }
         self.quiet = quiet;
+        // The two directions differ: entering blanks the preview, leaving forces a resend.
         if quiet {
             // Entering: blank the UI preview now; `render_quiet` blanks the hardware.
             self.colors.iter_mut().for_each(|c| *c = 0);
@@ -457,6 +460,7 @@ impl Engine {
                 d.stats.fps = 0.0;
                 d.stats.window_start = None;
             }
+            // Otherwise quiet hours just ended.
         } else {
             // Leaving: forget what was sent so every device (including static presets, held
             // GPUs and a paused blackout) gets one fresh frame.
@@ -507,6 +511,7 @@ impl Engine {
                 d.stats.errors += 1;
                 d.stats.consecutive_errors += 1;
                 d.stats.last_error = Some(e.0.clone());
+                // Stop writing to a device once it has failed too many updates in a row, and report why.
                 if d.stats.consecutive_errors >= MAX_CONSECUTIVE_HW_ERRORS {
                     d.settings.enabled = false;
                     let msg = format!("'{}' disabled after {} failed updates: {}", d.info.name, MAX_CONSECUTIVE_HW_ERRORS, e.0);
@@ -525,6 +530,7 @@ impl Engine {
             .filter(|d| !d.settings.enabled && self.cfg.devices.get(&d.info.key).map(|s| s.enabled).unwrap_or(true))
             .map(|d| (d.info.key.clone(), d.settings.clone()))
             .collect();
+        // Store each newly disabled device in the config and mark it for saving.
         for (k, s) in disabled {
             self.cfg.devices.insert(k, s);
             self.mark_dirty();

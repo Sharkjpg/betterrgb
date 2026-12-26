@@ -5,6 +5,7 @@ use betterrgb_daemon::config::{in_quiet_window, BackendKind, Config};
 use betterrgb_daemon::engine::{Engine, EngineOptions};
 use serde_json::json;
 use std::path::PathBuf;
+// The atomic and Arc let a test move the engine's injected clock while the engine holds it.
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -467,6 +468,7 @@ fn quiet_config(entry: serde_json::Value) -> Config {
 
 /// A window inside one day parses to minutes and includes only its start bound.
 #[test]
+// Checks parsing of a daytime window and the minutes on both sides of each bound.
 fn quiet_hours_same_day_window_and_boundaries() {
     let cfg = quiet_config(json!({ "start": "09:30", "end": "17:00" }));
     let (start, end) = cfg.quiet_window().unwrap().unwrap();
@@ -479,6 +481,7 @@ fn quiet_hours_same_day_window_and_boundaries() {
 
 /// 23:00 to 07:00 covers late evening and early morning, not midday.
 #[test]
+// Checks the wrapped case, where the start minute is later than the end minute.
 fn quiet_hours_window_across_midnight() {
     let (start, end) = (23 * 60, 7 * 60);
     for (now, quiet) in [(1379, false), (1380, true), (1439, true), (0, true), (419, true), (420, false), (720, false)] {
@@ -488,6 +491,7 @@ fn quiet_hours_window_across_midnight() {
 
 /// Every unusable entry is rejected while the other settings load and lights stay on.
 #[test]
+// Checks that a bad entry only turns quiet hours off and is not lost on save.
 fn quiet_hours_invalid_time_disables_only_quiet_hours() {
     assert_eq!(Config::default().quiet_window(), Ok(None));
     assert!(serde_json::to_value(Config::default()).unwrap().get("quiet_hours").is_none());
@@ -502,6 +506,7 @@ fn quiet_hours_invalid_time_disables_only_quiet_hours() {
         json!("23:00-07:00"),
     ];
     let dir = temp_presets(&[("white", STATIC_WHITE)]);
+    // Run each bad entry through parsing, saving and a live engine set to 07:00.
     for entry in bad {
         let cfg = quiet_config(entry.clone());
         assert!(cfg.quiet_window().is_err(), "{entry}");
@@ -517,6 +522,7 @@ fn quiet_hours_invalid_time_disables_only_quiet_hours() {
 
 /// A sleeping static preset is blanked once on entering and resent once on leaving.
 #[test]
+// Checks both transitions on a preset that has stopped rendering because it never changes.
 fn quiet_hours_static_preset_goes_black_and_returns() {
     let dir = temp_presets(&[("white", STATIC_WHITE)]);
     let cfg = quiet_config(json!({ "start": "23:00", "end": "07:00" }));
@@ -538,6 +544,7 @@ fn quiet_hours_static_preset_goes_black_and_returns() {
     run_for(&mut e, t0, 3000, 29_000);
     assert_eq!(stats(&e, "mock:keyboard").frames_sent, sent, "no clock read before the check is due");
     run_for(&mut e, t0, 29_000, 95_000);
+    // Every device, not only the keyboard, must have received black as its latest frame.
     for i in 0..count {
         assert!(e.backend().last_frame(i).unwrap().iter().all(|&b| b == 0), "device {i} is dark");
     }
