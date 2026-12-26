@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `betterrgb-cli random-preset` switches to a random preset, for use on a hotkey. It never picks
+  the active preset or the diagnostic Test Pattern.
+
 ## 0.2.2
 
 - Restored the title bar and minimize, maximize, restore, and close controls on Windows.
