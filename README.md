@@ -84,6 +84,7 @@ betterrgb-cli validate-preset --all presets
 betterrgb-cli preview presets/aurora.lua           # animated preview in the terminal
 betterrgb-cli status | devices | presets
 betterrgb-cli set-preset plasma speed=1.5
+betterrgb-cli random-preset                        # switch to a random other preset, for a hotkey
 betterrgb-cli device mock:gpu-bar --fps 10 --brightness 60
 betterrgb-cli brightness                           # show overall brightness
 betterrgb-cli brightness 40                        # set it (0-100)

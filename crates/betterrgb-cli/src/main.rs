@@ -24,6 +24,7 @@ DAEMON CLIENT:
   devices                            Devices with LED counts, bus, FPS cap, brightness
   presets                            Installed presets
   set-preset <id> [key=value]...     Activate a preset (optionally with parameters)
+  random-preset                      Switch to a random other preset (for a hotkey)
   set-param <key=value>...           Change parameters of the active preset
   pause | resume                     Blank / resume lighting
   brightness [0-100|+n|-n]           Show, set or step global brightness (+10 / -10)
@@ -84,6 +85,8 @@ fn run(args: &[String]) -> Result<i32, String> {
             let params = parse_kv(&rest[1..])?;
             daemon_print(api("POST", "/api/active", Some(json!({ "id": id, "params": params })))?)
         }
+        // One random switch per run, made for hotkeys.
+        "random-preset" => random_preset_cmd(),
         "set-param" => daemon_print(api("PATCH", "/api/active/params", Some(Value::Object(parse_kv(rest)?)))?),
         "pause" => daemon_print(api("POST", "/api/settings", Some(json!({ "paused": true })))?),
         "resume" => daemon_print(api("POST", "/api/settings", Some(json!({ "paused": false })))?),
@@ -445,6 +448,38 @@ fn presets_cmd() -> Result<i32, String> {
     Ok(0)
 }
 
+/// Picks a preset id from `ids` using `seed`, or `None` when nothing is eligible.
+/// An `active` id that is unknown or not in the list excludes nothing.
+fn random_preset<'a>(ids: &[&'a str], active: Option<&str>, seed: u64) -> Option<&'a str> {
+    // Skip the active preset so every press visibly changes the lights, and test-pattern
+    // because it is a diagnostic pattern for checking LED order, not decoration.
+    let eligible: Vec<&str> = ids.iter().copied().filter(|id| Some(*id) != active && *id != "test-pattern").collect();
+    // Clocks may tick in coarse steps (e.g. 100 ns), so the raw seed shares factors with the list
+    // length and its remainder would favor some presets. The SplitMix64 steps spread every bit.
+    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    // checked_rem is None for an empty list, which means there is no preset to switch to.
+    let index = z.checked_rem(eligible.len() as u64)?;
+    Some(eligible[index as usize])
+}
+
+/// Runs `random-preset`: reads the preset list, then makes at most one switch.
+fn random_preset_cmd() -> Result<i32, String> {
+    let v = api("GET", "/api/presets", None)?;
+    let presets = v.as_array().ok_or("daemon returned no preset list")?;
+    let active = presets.iter().find(|p| p["active"] == true).and_then(|p| p["id"].as_str());
+    // Presets that failed to load are left out because the daemon refuses to activate them.
+    let ids: Vec<&str> = presets.iter().filter(|p| p["loaded"] != false).filter_map(|p| p["id"].as_str()).collect();
+    // Truncating the nanoseconds to 64 bits keeps the fast-changing low bits.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?;
+    // Without a candidate this returns before the POST, and main exits with a non-zero code.
+    let id = random_preset(&ids, active, now.as_nanos() as u64).ok_or("no other preset to switch to")?;
+    // Unlike set-preset, send no params: an empty set would erase the preset's saved parameters.
+    daemon_print(api("POST", "/api/active", Some(json!({ "id": id })))?)
+}
+
 fn device_cmd(args: &[String]) -> Result<i32, String> {
     let key = args.first().ok_or("device needs a device key (see `betterrgb-cli devices`)")?;
     let mut patch = serde_json::Map::new();
@@ -549,10 +584,10 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-// Unit tests for the brightness argument parser; they need no running daemon.
+// Unit tests for the brightness argument parser and the random preset choice; they need no running daemon.
 #[cfg(test)]
 mod tests {
-    use super::brightness_target;
+    use super::{brightness_target, random_preset};
 
     /// Runs the parser on a single argument with the given current brightness.
     fn one(arg: &str, current: u8) -> Result<Option<u8>, String> {
@@ -589,5 +624,45 @@ mod tests {
             assert!(one(bad, 50).is_err(), "{bad:?} was accepted");
         }
         assert!(brightness_target(&["40".into(), "50".into()], 50).is_err());
+    }
+
+    const IDS: [&str; 5] = ["aurora", "fire", "plasma", "test-pattern", "wave"];
+
+    /// Choices from `IDS` for 1000 seeds spaced 1 ms apart, like a coarse clock.
+    fn picks(active: Option<&str>) -> Vec<&'static str> {
+        (0..1000).map(|i| random_preset(&IDS, active, i * 1_000_000).unwrap()).collect()
+    }
+
+    #[test]
+    fn random_preset_never_returns_active() {
+        assert!(!picks(Some("fire")).contains(&"fire"));
+    }
+
+    #[test]
+    fn random_preset_never_returns_test_pattern() {
+        assert!(!picks(Some("fire")).contains(&"test-pattern"));
+    }
+
+    #[test]
+    fn random_preset_reaches_every_other_id() {
+        let seen = picks(Some("fire"));
+        assert!(["aurora", "plasma", "wave"].iter().all(|id| seen.contains(id)));
+    }
+
+    #[test]
+    // A missing or removed active preset must leave all four normal presets eligible.
+    fn random_preset_accepts_unknown_active() {
+        for active in [None, Some("deleted")] {
+            let seen = picks(active);
+            assert!(["aurora", "fire", "plasma", "wave"].iter().all(|id| seen.contains(id)));
+        }
+    }
+
+    #[test]
+    // With only excluded presets, or none at all, there is nothing to switch to.
+    fn random_preset_returns_none_without_alternative() {
+        assert_eq!(random_preset(&["fire"], Some("fire"), 7), None);
+        assert_eq!(random_preset(&["fire", "test-pattern"], Some("fire"), 7), None);
+        assert_eq!(random_preset(&[], None, 7), None);
     }
 }
