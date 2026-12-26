@@ -26,7 +26,7 @@ DAEMON CLIENT:
   set-preset <id> [key=value]...     Activate a preset (optionally with parameters)
   set-param <key=value>...           Change parameters of the active preset
   pause | resume                     Blank / resume lighting
-  brightness <0-100>                 Global brightness
+  brightness [0-100|+n|-n]           Show, set or step global brightness (+10 / -10)
   device <key> [--enable|--disable] [--fps <n|auto>] [--brightness <0-100>]
          [--zone <name> [--reverse|--forward] [--color-order <RGB|GRB|BRG|...>]]
                                      Per-device settings; --zone ones apply to one channel
@@ -87,10 +87,8 @@ fn run(args: &[String]) -> Result<i32, String> {
         "set-param" => daemon_print(api("PATCH", "/api/active/params", Some(Value::Object(parse_kv(rest)?)))?),
         "pause" => daemon_print(api("POST", "/api/settings", Some(json!({ "paused": true })))?),
         "resume" => daemon_print(api("POST", "/api/settings", Some(json!({ "paused": false })))?),
-        "brightness" => {
-            let v: u8 = rest.first().and_then(|s| s.parse().ok()).ok_or("brightness needs 0-100")?;
-            daemon_print(api("POST", "/api/settings", Some(json!({ "brightness": v.min(100) })))?)
-        }
+        // Show, set or step the global (master) brightness.
+        "brightness" => brightness_cmd(rest),
         "device" => device_cmd(rest),
         "identify" => identify_cmd(rest),
         "resync" => daemon_print(api("POST", "/api/resync", None)?),
@@ -365,6 +363,54 @@ fn daemon_print(v: Value) -> Result<i32, String> {
     Ok(0)
 }
 
+/// Turns the `brightness` arguments into the percentage to send, or `None` to only show it.
+/// `current` is the daemon's present value; only the signed step forms use it.
+fn brightness_target(args: &[String], current: u8) -> Result<Option<u8>, String> {
+    const HINT: &str = "brightness takes nothing, 0-100, +n or -n (e.g. +10)";
+    let arg = match args {
+        [] => return Ok(None), // no value: the caller prints the current percentage
+        [one] => one.as_str(),
+        _ => return Err(HINT.into()), // more than one value is ambiguous
+    };
+    // A leading sign marks a relative step; a bare number is an absolute percentage.
+    let (sign, digits) = match arg.split_at_checked(1) {
+        Some(("+", rest)) => (1, rest),
+        Some(("-", rest)) => (-1, rest),
+        _ => (0, arg),
+    };
+    // Parsing as unsigned rejects empty text, words and a doubled sign such as "+-5".
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(HINT.into());
+    }
+    let n: u32 = digits.parse().map_err(|_| HINT)?;
+    // No sign means the number is the new percentage itself rather than a step.
+    if sign == 0 {
+        // Absolute values are rejected, not clamped, so a typo never changes the lights.
+        return u8::try_from(n).ok().filter(|v| *v <= 100).map(Some).ok_or_else(|| HINT.into());
+    }
+    // Steps stop at the ends of the range; i64 holds any u32 step without overflow.
+    Ok(Some((i64::from(current) + sign * i64::from(n)).clamp(0, 100) as u8))
+}
+
+// Runs the brightness command: reads the daemon's current level and writes a new one if asked.
+fn brightness_cmd(args: &[String]) -> Result<i32, String> {
+    // Validate before contacting the daemon, so bad input is reported even when it is not running.
+    brightness_target(args, 0)?;
+    // The daemon stores whole percentages (0-100), so no unit conversion is needed.
+    let status = api("GET", "/api/status", None)?;
+    let current = status["brightness"].as_u64().ok_or("daemon status has no brightness")?.min(100) as u8;
+    // A target means state changes: write it through the existing settings route.
+    let result = match brightness_target(args, current)? {
+        Some(v) => {
+            api("POST", "/api/settings", Some(json!({ "brightness": v })))?;
+            v
+        }
+        None => current, // query only: nothing is sent
+    };
+    println!("brightness: {result}%");
+    Ok(0)
+}
+
 fn devices_cmd() -> Result<i32, String> {
     let v = api("GET", "/api/devices", None)?;
     println!("{:<34} {:>5}  {:<10} {:>6} {:>5} {:>4}  {}", "KEY", "LEDS", "BUS", "FPS", "BRT", "ON", "NAME");
@@ -501,4 +547,47 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
         s["lua_memory"].as_f64().unwrap_or(0.0) / 1_048_576.0);
     println!("presets:    {}", s["presets_dir"].as_str().unwrap_or(""));
     Ok(0)
+}
+
+// Unit tests for the brightness argument parser; they need no running daemon.
+#[cfg(test)]
+mod tests {
+    use super::brightness_target;
+
+    /// Runs the parser on a single argument with the given current brightness.
+    fn one(arg: &str, current: u8) -> Result<Option<u8>, String> {
+        brightness_target(&[arg.to_string()], current)
+    }
+
+    #[test]
+    // No argument only queries, while bare numbers, including both ends, are taken as given.
+    fn brightness_absolute_and_query() {
+        assert_eq!(brightness_target(&[], 70), Ok(None));
+        assert_eq!(one("0", 70), Ok(Some(0)));
+        assert_eq!(one("40", 70), Ok(Some(40)));
+        assert_eq!(one("100", 70), Ok(Some(100)));
+    }
+
+    #[test]
+    // Signed values move from the current level and stop at 0 and 100, even for huge steps.
+    fn brightness_steps_and_clamps() {
+        assert_eq!(one("+10", 40), Ok(Some(50)));
+        assert_eq!(one("-10", 40), Ok(Some(30)));
+        assert_eq!(one("+10", 95), Ok(Some(100)));
+        assert_eq!(one("-10", 5), Ok(Some(0)));
+        assert_eq!(one("+4294967295", 100), Ok(Some(100)));
+        // Ten hotkey presses from dark must land exactly on full brightness.
+        let end = (0..10).fold(0, |v, _| one("+10", v).unwrap().unwrap());
+        assert_eq!(end, 100);
+    }
+
+    #[test]
+    // Out-of-range, empty and malformed values must all be errors, so the lights are never changed.
+    fn brightness_rejects_bad_input() {
+        // Each entry is one kind of mistake, tried alone against a mid-range brightness.
+        for bad in ["101", "300", "", "+", "-", "abc", "+x", "+-5", "4.5", " 40", "é"] {
+            assert!(one(bad, 50).is_err(), "{bad:?} was accepted");
+        }
+        assert!(brightness_target(&["40".into(), "50".into()], 50).is_err());
+    }
 }
