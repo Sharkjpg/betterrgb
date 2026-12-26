@@ -206,3 +206,48 @@ fn validator_catches_nan_and_slowness() {
     assert!(!r.ok);
     assert!(r.errors.iter().any(|e| e.contains("too slow")), "{:?}", r.errors);
 }
+
+/// Renders 60 s of the built-in Candle preset at 30 FPS in white, so each byte is the brightness.
+/// Returns one RGB buffer per frame for a row of 20 LEDs.
+fn candle_frames(strength: f64, floor: f64) -> Vec<Vec<u8>> {
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "candle").expect("candle is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("candle", src).unwrap();
+    let mut params = ParamMap::new();
+    params.insert("color".into(), ParamValue::Color(Rgb::new(255, 255, 255)));
+    params.insert("strength".into(), ParamValue::Number(strength));
+    params.insert("speed".into(), ParamValue::Number(2.0)); // fastest setting: worst case for smoothness
+    params.insert("floor".into(), ParamValue::Number(floor));
+    let mut inst = rt.instantiate(&m, &params).unwrap();
+    let row: Vec<(f32, f32)> = (0..20).map(|i| (i as f32 / 19.0, 0.4)).collect();
+    inst.set_positions(&rt, &row).unwrap();
+    // Update before every render, as the engine does, so the flicker clock advances.
+    (0..1800)
+        .map(|f| {
+            let t = f as f64 / 30.0;
+            inst.update(&rt, t).unwrap();
+            inst.render_range(&rt, t, 0, row.len()).unwrap();
+            let mut out = Vec::new();
+            inst.read_rgb(&mut out);
+            out
+        })
+        .collect()
+}
+
+#[test]
+fn candle_is_steady_without_flicker() {
+    assert!(candle_frames(0.0, 0.3).iter().flatten().all(|&v| v == 255));
+}
+
+#[test]
+fn candle_flickers_smoothly_above_minimum_brightness() {
+    let frames = candle_frames(1.0, 0.6);
+    let min = *frames.iter().flatten().min().unwrap();
+    // 0.6 * 255 = 153 is the floor; the upper bound proves that the flicker really dims the light.
+    assert!((153..200).contains(&min), "darkest value {min}");
+    // LEDs must differ within a frame, or the row would pulse as one block.
+    assert!(frames.iter().any(|f| f.iter().any(|v| *v != f[0])));
+    // Consecutive frames may only differ by a small step, so nothing strobes.
+    let step = frames.windows(2).flat_map(|w| w[0].iter().zip(&w[1]).map(|(a, b)| a.abs_diff(*b))).max().unwrap();
+    assert!(step <= 12, "largest frame step {step}");
+}
