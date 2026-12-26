@@ -6,6 +6,8 @@
   the active preset or the diagnostic Test Pattern.
 - New static Stripes preset: hard-edged bands of two to four colors for flags and team colors, with
   repeat and angle controls.
+- New static Spotlight preset: a soft-edged circle of one color on a background color, with
+  center and radius controls.
 
 ## 0.2.2
 

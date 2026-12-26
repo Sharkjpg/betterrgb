@@ -353,3 +353,58 @@ fn stripes_are_static() {
         assert_eq!(first, stripes_frame(&[("angle", 30.0)], t, &row), "frame changed at {t} s");
     }
 }
+
+/// Renders the built-in Spotlight preset at time `t` with `sliders` set over the defaults and
+/// returns one RGB triple per position.
+fn spotlight_frame(sliders: &[(&str, f64)], t: f64, positions: &[(f32, f32)]) -> Vec<[u8; 3]> {
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "spotlight").expect("spotlight is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("spotlight", src).unwrap();
+    assert!(!m.has_update(), "an update hook would keep the daemon rendering");
+    let mut params: ParamMap = sliders.iter().map(|(id, v)| (id.to_string(), ParamValue::Number(*v))).collect();
+    // Colors whose halfway blend is a whole number in every channel.
+    params.insert("color_foreground".into(), ParamValue::Color(Rgb::new(200, 100, 0)));
+    params.insert("color_background".into(), ParamValue::Color(Rgb::new(0, 0, 200)));
+    let mut inst = rt.instantiate(&m, &params).unwrap();
+    inst.set_positions(&rt, positions).unwrap();
+    inst.render_range(&rt, t, 0, positions.len()).unwrap();
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    out.chunks(3).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+/// Spotlight test color at the center.
+const SPOT: [u8; 3] = [200, 100, 0];
+/// Spotlight test color at and beyond the radius.
+const SURROUND: [u8; 3] = [0, 0, 200];
+/// Halfway blend of the two, expected at half the radius.
+const HALFWAY: [u8; 3] = [100, 50, 100];
+
+#[test]
+/// Pure spotlight color at the center, an even blend at half the radius and pure background outside.
+fn spotlight_fades_from_center_to_background() {
+    // Default center (0.5, 0.5) and radius 0.5: center, halfway, on the edge and a far corner.
+    let frame = spotlight_frame(&[], 0.0, &[(0.5, 0.5), (0.75, 0.5), (1.0, 0.5), (1.0, 1.0)]);
+    assert_eq!(frame, [SPOT, HALFWAY, SURROUND, SURROUND]);
+    // A quarter of the way out stays closer to the center color than a linear blend (150 red) would.
+    assert!(spotlight_frame(&[], 0.0, &[(0.625, 0.5)])[0][0] > 160);
+}
+
+#[test]
+/// The center and radius controls move and resize the pool on both axes.
+fn spotlight_follows_center_and_radius() {
+    let sliders = [("center_x", 0.25), ("center_y", 0.75), ("radius", 0.25)];
+    // New center, half the new radius straight up, then the old center, which is now outside.
+    let frame = spotlight_frame(&sliders, 0.0, &[(0.25, 0.75), (0.25, 0.625), (0.5, 0.5)]);
+    assert_eq!(frame, [SPOT, HALFWAY, SURROUND]);
+}
+
+#[test]
+/// Frames are identical at the offsets the daemon probes (`STATIC_PROBES`) to classify a static preset.
+fn spotlight_is_static() {
+    let row: Vec<_> = (0..=20).map(|i| (i as f32 / 20.0, 0.3)).collect();
+    let first = spotlight_frame(&[], 0.0, &row);
+    for t in [7.31, 1234.567] {
+        assert_eq!(first, spotlight_frame(&[], t, &row), "frame changed at {t} s");
+    }
+}
