@@ -416,6 +416,7 @@ fn brightness_cmd(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
+/// Fetches the device list from the daemon and prints it as a table.
 fn devices_cmd() -> Result<i32, String> {
     let v = api("GET", "/api/devices", None)?;
     println!("{:<34} {:>5}  {:<10} {:>6} {:>5} {:>4}  {}", "KEY", "LEDS", "BUS", "FPS", "BRT", "ON", "NAME");
