@@ -207,6 +207,62 @@ fn validator_catches_nan_and_slowness() {
     assert!(r.errors.iter().any(|e| e.contains("too slow")), "{:?}", r.errors);
 }
 
+/// Render Split with distinct test colors to detect blending or ignored controls.
+fn split_frame(direction: &str, divider: f64, t: f64, points: &[(f32, f32)]) -> Vec<[u8; 3]> {
+    // Load the bundled preset so a missing library entry fails the test.
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "split").expect("split is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let module = rt.load_module("split", src).unwrap();
+    // Even identical frames cannot qualify as static with an update hook.
+    assert!(!module.has_update());
+    // Override every control so ignored values show up in the frame.
+    let mut params = ParamMap::new();
+    params.insert("color_1".into(), ParamValue::Color(Rgb::new(255, 0, 0)));
+    params.insert("color_2".into(), ParamValue::Color(Rgb::new(0, 0, 255)));
+    params.insert("direction".into(), ParamValue::Choice(direction.into()));
+    params.insert("divider".into(), ParamValue::Number(divider));
+    let mut inst = rt.instantiate(&module, &params).unwrap();
+    inst.set_positions(&rt, points).unwrap();
+    inst.render_range(&rt, t, 0, points.len()).unwrap();
+    // Compare complete RGB triples for each LED.
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    out.chunks(3).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+/// LEDs crossing the quarter mark in opposite directions, which tells the axes apart, plus both edges.
+const SPLIT_POINTS: [(f32, f32); 5] = [(0.0, 1.0), (0.24, 0.26), (0.25, 0.25), (0.26, 0.24), (1.0, 0.0)];
+
+#[test]
+/// Only LEDs strictly left of or above the quarter divider receive the first color.
+fn split_respects_orientation_and_exact_divider() {
+    let red = [255, 0, 0];
+    let blue = [0, 0, 255];
+    assert_eq!(split_frame("Vertical", 0.25, 0.0, &SPLIT_POINTS), [red, red, blue, blue, blue]);
+    assert_eq!(split_frame("Horizontal", 0.25, 0.0, &SPLIT_POINTS), [blue, blue, blue, red, red]);
+    // 0.7 has no exact binary form: as single precision it is slightly below the slider's value.
+    assert_eq!(split_frame("Vertical", 0.7, 0.0, &[(0.7, 0.0)]), [blue]);
+    assert_eq!(split_frame("Horizontal", 0.7, 0.0, &[(0.0, 0.7)]), [blue]);
+}
+
+#[test]
+/// Both endpoints fill every LED, including coordinates zero and one on either axis.
+fn split_endpoints_fill_the_canvas() {
+    for direction in ["Vertical", "Horizontal"] {
+        assert_eq!(split_frame(direction, 0.0, 0.0, &SPLIT_POINTS), [[0, 0, 255]; 5]);
+        assert_eq!(split_frame(direction, 1.0, 0.0, &SPLIT_POINTS), [[255, 0, 0]; 5]);
+    }
+}
+
+#[test]
+/// Compare a two-color frame at both offsets used by the daemon's STATIC_PROBES.
+fn split_is_static() {
+    let first = split_frame("Vertical", 0.25, 0.0, &SPLIT_POINTS);
+    for t in [7.31, 1234.567] {
+        assert_eq!(first, split_frame("Vertical", 0.25, t, &SPLIT_POINTS), "frame changed at {t} s");
+    }
+}
+
 /// Renders 60 s of the built-in Candle preset at 30 FPS in white, so each byte is the brightness.
 /// Returns one RGB buffer per frame for a row of 20 LEDs.
 fn candle_frames(strength: f64, floor: f64) -> Vec<Vec<u8>> {
