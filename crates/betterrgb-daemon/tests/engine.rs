@@ -283,6 +283,18 @@ const STATIC_WITH_UPDATE: &str = r#"return {
   render = function(x, y, t) return 0, 0, 1 end,
 }"#;
 
+#[test]
+/// The shipped Gradient preset is classified as static, so the daemon stops rendering it.
+fn builtin_gradient_puts_the_engine_to_sleep() {
+    // Load the file that ships, not a stand-in, so a later time-dependent edit fails here.
+    let src = betterrgb_presets::BUILTIN_PRESETS.iter().find(|(id, _)| *id == "gradient").unwrap().1;
+    let dir = temp_presets(&[("gradient", src)]);
+    let mut e = engine("gradient", &dir);
+    // 3 s of virtual time is past the 2 s idle period that triggers the static check.
+    run_for(&mut e, Instant::now(), 0, 3000);
+    assert!(e.is_asleep());
+}
+
 fn evals(e: &Engine, key: &str) -> u64 {
     let s = stats(e, key);
     s.frames_sent + s.frames_skipped

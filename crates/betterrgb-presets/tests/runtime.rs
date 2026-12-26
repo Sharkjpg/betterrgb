@@ -253,3 +253,46 @@ fn candle_flickers_smoothly_above_minimum_brightness() {
     let step = frames.windows(2).flat_map(|w| w[0].iter().zip(&w[1]).map(|(a, b)| a.abs_diff(*b))).max().unwrap();
     assert!(step <= 12, "largest frame step {step}");
 }
+
+/// Renders the built-in Gradient preset in red to blue at time `t`, returning RGB bytes for
+/// the left edge, the point just left of the middle, the right edge and the bottom edge.
+fn gradient_frame(angle: f64, softness: f64, t: f64) -> Vec<u8> {
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "gradient").expect("gradient is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("gradient", src).unwrap();
+    // Pure red and blue make each end of the gradient unambiguous.
+    let mut params = ParamMap::new();
+    params.insert("color_start".into(), ParamValue::Color(Rgb::new(255, 0, 0)));
+    params.insert("color_end".into(), ParamValue::Color(Rgb::new(0, 0, 255)));
+    params.insert("angle".into(), ParamValue::Number(angle));
+    params.insert("softness".into(), ParamValue::Number(softness));
+    let mut inst = rt.instantiate(&m, &params).unwrap();
+    inst.set_positions(&rt, &[(0.0, 0.5), (0.45, 0.5), (1.0, 0.5), (0.5, 1.0)]).unwrap();
+    inst.render_range(&rt, t, 0, 4).unwrap();
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    out
+}
+
+#[test]
+/// The edges show the pure colors along the angle, 180 degrees swaps them and time changes nothing.
+fn gradient_is_static_and_follows_the_angle() {
+    const RED: [u8; 3] = [255, 0, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    let right = gradient_frame(0.0, 1.0, 0.0);
+    assert_eq!((&right[0..3], &right[6..9]), (&RED[..], &BLUE[..]));
+    let left = gradient_frame(180.0, 1.0, 0.0);
+    assert_eq!((&left[0..3], &left[6..9]), (&BLUE[..], &RED[..]));
+    // At 90 degrees the gradient is vertical, so the bottom edge reaches the end color.
+    assert_eq!(&gradient_frame(90.0, 1.0, 0.0)[9..12], &BLUE[..]);
+    // Lowest softness: a point close to the middle is already the pure start color.
+    assert_eq!(&gradient_frame(0.0, 0.0, 0.0)[3..6], &RED[..]);
+    // The daemon calls a preset static when it has no `update` hook and renders the same frame
+    // at later times. 7.31 and 1234.567 s are the offsets it probes (`STATIC_PROBES`).
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "gradient").unwrap().1;
+    let module = PresetRuntime::new().unwrap().load_module("gradient", src).unwrap();
+    assert!(!module.has_update(), "an update hook would keep the daemon rendering");
+    for t in [7.31, 1234.567] {
+        assert_eq!(right, gradient_frame(0.0, 1.0, t), "frame changed at {t} s");
+    }
+}
