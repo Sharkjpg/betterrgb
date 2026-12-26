@@ -248,6 +248,8 @@ fn preview(args: &[String]) -> Result<i32, String> {
             "--cols" => cols = next(i)?.parse().map_err(|_| "bad --cols")?,
             "--rows" => rows = next(i)?.parse().map_err(|_| "bad --rows")?,
             "--set" => params.extend(parse_kv(&[next(i)?])?),
+            // Any other option is a typo; accepting it as a file name would silently ignore it.
+            f if f.starts_with("--") => return Err(format!("unknown option {f}")),
             f => {
                 file = Some(f.to_string());
                 i += 1;
@@ -414,22 +416,31 @@ fn brightness_cmd(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
+/// Fetches the device list from the daemon and prints it as a table.
 fn devices_cmd() -> Result<i32, String> {
     let v = api("GET", "/api/devices", None)?;
     println!("{:<34} {:>5}  {:<10} {:>6} {:>5} {:>4}  {}", "KEY", "LEDS", "BUS", "FPS", "BRT", "ON", "NAME");
+    // One table line per device, in the order the daemon reports them.
     for d in v.as_array().cloned().unwrap_or_default() {
-        println!(
-            "{:<34} {:>5}  {:<10} {:>6} {:>4}% {:>4}  {}",
-            d["key"].as_str().unwrap_or(""),
-            d["led_count"],
-            d["bus_label"].as_str().unwrap_or(""),
-            format!("{:.0}/{}", d["stats"]["fps"].as_f64().unwrap_or(0.0), d["fps_cap"]),
-            d["brightness"],
-            if d["enabled"].as_bool().unwrap_or(false) { "yes" } else { "no" },
-            d["name"].as_str().unwrap_or(""),
-        );
+        println!("{}", device_row(&d));
     }
     Ok(0)
+}
+
+/// Formats one `/api/devices` entry as a row under the `devices` table header.
+fn device_row(d: &Value) -> String {
+    format!(
+        "{:<34} {:>5}  {:<10} {:>6} {:>4}% {:>4}  {}",
+        d["key"].as_str().unwrap_or(""),
+        // `Value` ignores width and alignment, so numbers are turned into strings before padding.
+        d["led_count"].to_string(),
+        d["bus_label"].as_str().unwrap_or(""),
+        format!("{:.0}/{}", d["stats"]["fps"].as_f64().unwrap_or(0.0), d["fps_cap"]),
+        d["brightness"].to_string(),
+        // The ON column reads "yes" only for an explicit `true`; a missing or non-boolean `enabled` shows as "no".
+        if d["enabled"].as_bool().unwrap_or(false) { "yes" } else { "no" },
+        d["name"].as_str().unwrap_or(""),
+    )
 }
 
 fn presets_cmd() -> Result<i32, String> {
@@ -584,10 +595,11 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-// Unit tests for the brightness argument parser and the random preset choice; they need no running daemon.
+// Unit tests for argument parsing, table rows and the random preset choice; they need no running daemon.
 #[cfg(test)]
 mod tests {
-    use super::{brightness_target, random_preset};
+    use super::{brightness_target, device_row, preview, random_preset};
+    use serde_json::json;
 
     /// Runs the parser on a single argument with the given current brightness.
     fn one(arg: &str, current: u8) -> Result<Option<u8>, String> {
@@ -624,6 +636,23 @@ mod tests {
             assert!(one(bad, 50).is_err(), "{bad:?} was accepted");
         }
         assert!(brightness_target(&["40".into(), "50".into()], 50).is_err());
+    }
+
+    #[test]
+    // Short numbers must be right-aligned so every column stays under its header.
+    fn device_row_pads_numeric_columns() {
+        // A device with one-digit values, the case where missing padding shifts the most.
+        let d = json!({ "key": "k", "led_count": 8, "bus_label": "USB", "stats": { "fps": 0.0 },
+            "fps_cap": 30, "brightness": 5, "enabled": true, "name": "Fan" });
+        let want = format!("{:<34} {:>5}  {:<10} {:>6} {:>4}% {:>4}  {}", "k", "8", "USB", "0/30", "5", "yes", "Fan");
+        assert_eq!(device_row(&d), want);
+    }
+
+    #[test]
+    // A mistyped option must stop the preview instead of being taken as the file name.
+    fn preview_rejects_unknown_option() {
+        let args = ["--second".to_string(), "3".to_string(), "x.lua".to_string()];
+        assert_eq!(preview(&args), Err("unknown option --second".to_string()));
     }
 
     const IDS: [&str; 5] = ["aurora", "fire", "plasma", "test-pattern", "wave"];
