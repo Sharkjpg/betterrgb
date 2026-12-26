@@ -408,3 +408,47 @@ fn spotlight_is_static() {
         assert_eq!(first, spotlight_frame(&[], t, &row), "frame changed at {t} s");
     }
 }
+
+/// Render four edge midpoints, two inset LEDs and the center with distinct custom colors.
+fn border_frame(thickness: f64, t: f64) -> Vec<[u8; 3]> {
+    // Load the bundled preset so a missing library entry or an update hook fails the test.
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "border").expect("border is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("border", src).unwrap();
+    assert!(!m.has_update(), "an update hook would keep the daemon rendering");
+
+    // Override both defaults to catch ignored or reversed color controls.
+    let mut params = ParamMap::new();
+    params.insert("color_border".into(), ParamValue::Color(Rgb::new(255, 0, 0)));
+    params.insert("color_interior".into(), ParamValue::Color(Rgb::new(0, 0, 255)));
+    params.insert("thickness".into(), ParamValue::Number(thickness));
+    let mut inst = rt.instantiate(&m, &params).unwrap();
+
+    // The inset LEDs test the inclusive quarter-width boundary and a point just beyond it.
+    let positions = [(0.0, 0.5), (1.0, 0.5), (0.5, 0.0), (0.5, 1.0), (0.75, 0.5), (0.5, 0.74), (0.5, 0.5)];
+    inst.set_positions(&rt, &positions).unwrap();
+    inst.render_range(&rt, t, 0, positions.len()).unwrap();
+    // Compare complete RGB triples in LED order.
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    out.chunks(3).map(|c| [c[0], c[1], c[2]]).collect()
+}
+
+#[test]
+/// Widening the border reaches the inset LEDs and eventually fills the canvas.
+fn border_covers_all_edges_and_respects_thickness() {
+    let edge = [255, 0, 0];
+    let fill = [0, 0, 255];
+    assert_eq!(border_frame(0.01, 0.0), [edge, edge, edge, edge, fill, fill, fill]);
+    assert_eq!(border_frame(0.25, 0.0), [edge, edge, edge, edge, edge, fill, fill]);
+    assert_eq!(border_frame(0.5, 0.0), [edge; 7]);
+}
+
+#[test]
+/// Both colors must remain unchanged at each of the daemon's static probe offsets.
+fn border_is_static() {
+    let first = border_frame(0.1, 0.0);
+    for t in [7.31, 1234.567] {
+        assert_eq!(first, border_frame(0.1, t), "frame changed at {t} s");
+    }
+}

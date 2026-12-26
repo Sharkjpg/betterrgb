@@ -317,6 +317,17 @@ fn builtin_spotlight_puts_the_engine_to_sleep() {
     assert!(e.is_asleep());
 }
 
+#[test]
+/// The bundled Border should let the daemon sleep once its static probes match.
+fn builtin_border_puts_the_engine_to_sleep() {
+    let src = betterrgb_presets::BUILTIN_PRESETS.iter().find(|(id, _)| *id == "border").unwrap().1;
+    let dir = temp_presets(&[("border", src)]);
+    let mut e = engine("border", &dir);
+    // Advance virtual time past the two-second idle period to trigger classification.
+    run_for(&mut e, Instant::now(), 0, 3000);
+    assert!(e.is_asleep());
+}
+
 fn evals(e: &Engine, key: &str) -> u64 {
     let s = stats(e, key);
     s.frames_sent + s.frames_skipped
