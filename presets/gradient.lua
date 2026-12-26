@@ -1,4 +1,5 @@
 -- Gradient: a motionless blend of two colors across the canvas at a chosen angle.
+-- The preset definition the daemon loads: library metadata, user-adjustable controls and the per-pixel render.
 return {
   meta = {
     name = "Gradient",
