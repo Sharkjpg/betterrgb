@@ -1,10 +1,13 @@
 //! Engine tests on the mock backend with virtual time: per-device rate limiting, dirty-frame
 //! skipping, idle back-off, enable/disable, brightness, hot reload and error recovery.
 
-use betterrgb_daemon::config::{BackendKind, Config};
+use betterrgb_daemon::config::{in_quiet_window, BackendKind, Config};
 use betterrgb_daemon::engine::{Engine, EngineOptions};
 use serde_json::json;
 use std::path::PathBuf;
+// The atomic and Arc let a test move the engine's injected clock while the engine holds it.
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const MOVING: &str = r#"return {
@@ -456,4 +459,108 @@ fn static_gpu_lighting_sends_one_frame_per_change() {
     run_for(&mut e, t0, 11_000, 13_000);
     let resumed = stats(&e, "mock:gpu-bar").frames_sent - before;
     assert!((28..=32).contains(&resumed), "GPU animates again: {resumed} frames in 2 s");
+}
+
+/// Config with the given raw `quiet_hours` entry, parsed like `config.json`.
+fn quiet_config(entry: serde_json::Value) -> Config {
+    serde_json::from_value(json!({ "backend": "mock", "active_preset": "white", "brightness": 80, "quiet_hours": entry })).unwrap()
+}
+
+/// A window inside one day parses to minutes and includes only its start bound.
+#[test]
+// Checks parsing of a daytime window and the minutes on both sides of each bound.
+fn quiet_hours_same_day_window_and_boundaries() {
+    let cfg = quiet_config(json!({ "start": "09:30", "end": "17:00" }));
+    let (start, end) = cfg.quiet_window().unwrap().unwrap();
+    assert_eq!((start, end), (570, 1020));
+    // Start is inclusive, end is exclusive.
+    for (now, quiet) in [(569, false), (570, true), (800, true), (1019, true), (1020, false), (0, false)] {
+        assert_eq!(in_quiet_window(now, start, end), quiet, "minute {now}");
+    }
+}
+
+/// 23:00 to 07:00 covers late evening and early morning, not midday.
+#[test]
+// Checks the wrapped case, where the start minute is later than the end minute.
+fn quiet_hours_window_across_midnight() {
+    let (start, end) = (23 * 60, 7 * 60);
+    for (now, quiet) in [(1379, false), (1380, true), (1439, true), (0, true), (419, true), (420, false), (720, false)] {
+        assert_eq!(in_quiet_window(now, start, end), quiet, "minute {now}");
+    }
+}
+
+/// Every unusable entry is rejected while the other settings load and lights stay on.
+#[test]
+// Checks that a bad entry only turns quiet hours off and is not lost on save.
+fn quiet_hours_invalid_time_disables_only_quiet_hours() {
+    assert_eq!(Config::default().quiet_window(), Ok(None));
+    assert!(serde_json::to_value(Config::default()).unwrap().get("quiet_hours").is_none());
+    let bad = [
+        json!({ "start": "24:00", "end": "07:00" }),
+        json!({ "start": "23:00", "end": "07:60" }),
+        json!({ "start": "7:00", "end": "08:00" }),
+        json!({ "start": "+7:00", "end": "08:00" }),
+        json!({ "start": "07:00", "end": "07:00" }),
+        json!({ "start": 2300, "end": "07:00" }),
+        json!({ "start": "23:00" }),
+        json!("23:00-07:00"),
+    ];
+    let dir = temp_presets(&[("white", STATIC_WHITE)]);
+    // Run each bad entry through parsing, saving and a live engine set to 07:00.
+    for entry in bad {
+        let cfg = quiet_config(entry.clone());
+        assert!(cfg.quiet_window().is_err(), "{entry}");
+        // The rest of the file survives and the bad entry is saved back untouched.
+        assert_eq!(cfg.brightness, 80);
+        assert_eq!(serde_json::to_value(&cfg).unwrap()["quiet_hours"], entry);
+        let mut e = Engine::new(cfg, EngineOptions { config_path: None, presets_dir: dir.clone(), force_fps: None }).unwrap();
+        e.set_clock(|| 7 * 60);
+        run_for(&mut e, Instant::now(), 0, 100);
+        assert!(e.backend().last_frame(0).unwrap().iter().all(|&b| b != 0), "{entry}");
+    }
+}
+
+/// A sleeping static preset is blanked once on entering and resent once on leaving.
+#[test]
+// Checks both transitions on a preset that has stopped rendering because it never changes.
+fn quiet_hours_static_preset_goes_black_and_returns() {
+    let dir = temp_presets(&[("white", STATIC_WHITE)]);
+    let cfg = quiet_config(json!({ "start": "23:00", "end": "07:00" }));
+    let mut e = Engine::new(cfg, EngineOptions { config_path: None, presets_dir: dir.clone(), force_fps: None }).unwrap();
+    // Shared with the injected clock so the test can move local time.
+    let minute = Arc::new(AtomicU16::new(22 * 60));
+    let source = minute.clone();
+    e.set_clock(move || source.load(Ordering::Relaxed));
+    let t0 = Instant::now();
+    run_for(&mut e, t0, 0, 3000);
+    assert!(e.is_asleep());
+    let lit = e.backend().last_frame(0).unwrap().to_vec();
+    let sent = stats(&e, "mock:keyboard").frames_sent;
+    let count = e.backend().devices().len();
+    let devices = e.config().devices.clone();
+
+    // Entering: noticed at the next 30 s check, one black frame per device.
+    minute.store(23 * 60, Ordering::Relaxed);
+    run_for(&mut e, t0, 3000, 29_000);
+    assert_eq!(stats(&e, "mock:keyboard").frames_sent, sent, "no clock read before the check is due");
+    run_for(&mut e, t0, 29_000, 95_000);
+    // Every device, not only the keyboard, must have received black as its latest frame.
+    for i in 0..count {
+        assert!(e.backend().last_frame(i).unwrap().iter().all(|&b| b == 0), "device {i} is dark");
+    }
+    assert_eq!(stats(&e, "mock:keyboard").frames_sent, sent + 1, "black is sent once");
+    let cfg = e.config();
+    assert_eq!((cfg.brightness, cfg.active_preset.as_str()), (80, "white"));
+    assert_eq!(cfg.devices, devices, "per-device settings are untouched");
+
+    // A change made at night must not light anything up.
+    e.settings(&json!({ "brightness": 80 })).unwrap();
+    run_for(&mut e, t0, 95_000, 96_000);
+    assert!(e.backend().last_frame(0).unwrap().iter().all(|&b| b == 0));
+
+    // Leaving: the static preset is resent once.
+    minute.store(7 * 60, Ordering::Relaxed);
+    run_for(&mut e, t0, 96_000, 130_000);
+    assert_eq!(e.backend().last_frame(0).unwrap(), &lit[..]);
+    assert_eq!(stats(&e, "mock:keyboard").frames_sent, sent + 2);
 }

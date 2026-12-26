@@ -41,6 +41,25 @@ the daemon if needed. Starting the daemon a second time opens the panel instead.
   with the AppIndicator extension show them. Without a tray host, the daemon keeps
   running headless and logs a warning; open the panel with `betterrgb-ui`.
 
+### Quiet hours
+
+To turn all lighting off every night, add `quiet_hours` to `config.json` (quit the daemon
+first, because it rewrites the file when settings change):
+
+```json
+{
+  "quiet_hours": { "start": "23:00", "end": "07:00" }
+}
+```
+
+- Times are 24-hour `HH:MM` local time, so daylight saving changes are followed.
+- Lights are off from `start` (included) to `end` (excluded); the window may cross midnight.
+- The time is checked every 30 seconds, so lights switch up to 30 seconds after a boundary.
+- The preset, brightness and device settings are not changed. Disabled devices are left
+  alone, and "identify" still lights a device while you are using it.
+- An invalid time, or `start` equal to `end`, turns quiet hours off and logs a warning.
+- Remove the entry to turn the feature off.
+
 ### Start at login
 
 - Windows: put a shortcut to `betterrgb-daemon.exe` in `shell:startup`.
