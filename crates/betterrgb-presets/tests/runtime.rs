@@ -287,6 +287,12 @@ fn gradient_is_static_and_follows_the_angle() {
     assert_eq!(&gradient_frame(90.0, 1.0, 0.0)[9..12], &BLUE[..]);
     // Lowest softness: a point close to the middle is already the pure start color.
     assert_eq!(&gradient_frame(0.0, 0.0, 0.0)[3..6], &RED[..]);
-    // A static preset must render the same frame at any time.
-    assert_eq!(right, gradient_frame(0.0, 1.0, 1234.5));
+    // The daemon calls a preset static when it has no `update` hook and renders the same frame
+    // at later times. 7.31 and 1234.567 s are the offsets it probes (`STATIC_PROBES`).
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "gradient").unwrap().1;
+    let module = PresetRuntime::new().unwrap().load_module("gradient", src).unwrap();
+    assert!(!module.has_update(), "an update hook would keep the daemon rendering");
+    for t in [7.31, 1234.567] {
+        assert_eq!(right, gradient_frame(0.0, 1.0, t), "frame changed at {t} s");
+    }
 }
