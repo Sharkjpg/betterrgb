@@ -56,8 +56,8 @@ fn api_round_trip() {
 
     let (s, presets_list) = http(port, "GET", "/api/presets", Some(token), None, None);
     assert_eq!(s, 200);
-    // Every file in presets/ is built in and seeded, so this is the number of shipped presets.
-    assert_eq!(presets_list.as_array().unwrap().len(), 30);
+    // Seeding should expose every built-in preset, even as the shipped inventory grows.
+    assert_eq!(presets_list.as_array().unwrap().len(), betterrgb_presets::BUILTIN_PRESETS.len());
 
     let (s, _) = http(port, "POST", "/api/active", Some(token), None, Some(json!({ "id": "plasma", "params": { "palette": "Ice" } })));
     assert_eq!(s, 200);
