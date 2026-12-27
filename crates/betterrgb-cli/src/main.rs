@@ -46,44 +46,10 @@ const COMMANDS: &str = "validate-preset validate new-preset preview completions 
 random-preset set-param pause resume brightness device identify resync start-openrgb shutdown help -h --help -V --version";
 
 // Fish script. @COMMANDS@ is replaced with the list above.
-const FISH: &str = r#"# betterrgb-cli Tab completion for fish: command names, preset ids and fixed options.
-# True after exactly two finished words (-opc): the program and one of the given commands.
-function __betterrgb_cli_at
-    set -l words (commandline -opc)
-    test (count $words) -eq 2; and contains -- $words[2] $argv
-end
-# Commands go in the first position only; -f keeps file names out.
-complete -c betterrgb-cli -n 'test (count (commandline -opc)) -eq 1' -f -a '@COMMANDS@'
-# set-preset takes no files; ids are asked from the daemon at Tab time, and errors are discarded.
-complete -c betterrgb-cli -n '__fish_seen_subcommand_from set-preset' -f
-complete -c betterrgb-cli -n '__betterrgb_cli_at set-preset' -a '(betterrgb-cli presets --ids 2>/dev/null)'
-complete -c betterrgb-cli -n '__betterrgb_cli_at status devices presets' -f -a '--json'
-complete -c betterrgb-cli -n '__betterrgb_cli_at completions' -f -a 'fish bash'
-"#;
+const FISH: &str = include_str!("completions.fish");
 
 // Bash script. @COMMANDS@ is replaced with the list above.
-const BASH: &str = r#"# betterrgb-cli Tab completion for bash: command names, preset ids and fixed options.
-_betterrgb_cli() {
-    local cur="${COMP_WORDS[COMP_CWORD]}" words=""
-    COMPREPLY=()
-    # First position gets every command; later ones branch on the typed command, COMP_WORDS[1].
-    if ((COMP_CWORD == 1)); then
-        words="@COMMANDS@"
-    else
-        case "${COMP_WORDS[1]}" in
-            # Ids come from the daemon at Tab time; with no daemon the list is empty and errors are discarded.
-            set-preset) ((COMP_CWORD == 2)) && words="$(betterrgb-cli presets --ids 2>/dev/null)" ;;
-            status | devices | presets) ((COMP_CWORD == 2)) && words="--json" ;;
-            completions) ((COMP_CWORD == 2)) && words="fish bash" ;;
-            # Every other command keeps normal file completion.
-            *) compopt -o default ;;
-        esac
-    fi
-    # compgen keeps the words that start with what is typed; its output has one word per line.
-    COMPREPLY=($(compgen -W "$words" -- "$cur"))
-}
-complete -F _betterrgb_cli betterrgb-cli
-"#;
+const BASH: &str = include_str!("completions.bash");
 
 // Picks the script for exactly one known shell name and fills in the command list.
 fn completion_script(args: &[String]) -> Result<String, String> {
@@ -92,7 +58,8 @@ fn completion_script(args: &[String]) -> Result<String, String> {
         [shell] if shell == "bash" => BASH,
         _ => return Err("usage: betterrgb-cli completions fish|bash".into()),
     };
-    Ok(template.replace("@COMMANDS@", COMMANDS))
+    // include_str! keeps the CRLF of a Windows checkout, which shells reject, so line ends are normalised.
+    Ok(template.replace("\r\n", "\n").replace("@COMMANDS@", COMMANDS))
 }
 
 // Ids that `set-preset` can activate, for tab completion.
