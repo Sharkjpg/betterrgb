@@ -573,3 +573,41 @@ fn corners_is_static_and_blends_the_four_colors() {
         assert_eq!(first, corners_frame(t), "frame changed at {t} s");
     }
 }
+
+/// Renders the built-in White preset at `kelvin` and time `t` on two LEDs at different positions.
+fn white_frame(kelvin: f64, t: f64) -> Vec<u8> {
+    // Load the shipped file, so the test covers exactly what users get.
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "white").expect("white is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("white", src).unwrap();
+    // The daemon treats a preset with an `update` hook as animated.
+    assert!(!m.has_update(), "an update hook would keep the daemon rendering");
+    // Only the temperature is set; brightness keeps its default of 1.
+    let mut params = ParamMap::new();
+    params.insert("temperature".into(), ParamValue::Number(kelvin));
+    let mut inst = rt.instantiate(&m, &params).unwrap();
+    inst.set_positions(&rt, &[(0.0, 0.0), (0.8, 0.3)]).unwrap();
+    inst.render_range(&rt, t, 0, 2).unwrap();
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    out
+}
+
+#[test]
+/// Known temperatures give the expected whites, every LED matches and time changes nothing.
+fn white_follows_color_temperature_and_is_static() {
+    // Warm and neutral reference points, each within 2 steps per channel on the first LED.
+    for (kelvin, expected) in [(2700.0, [255u8, 167, 87]), (6600.0, [255, 255, 255])] {
+        let out = white_frame(kelvin, 0.0);
+        assert!(out.iter().zip(expected).all(|(v, e)| v.abs_diff(e) <= 2), "{kelvin} K gave {out:?}");
+    }
+    // The cool end leans blue.
+    let cool = white_frame(9000.0, 0.0);
+    assert!(cool[0] < cool[2], "9000 K gave {cool:?}");
+    // Both LEDs get one color despite their different positions.
+    assert_eq!(cool[0..3], cool[3..6]);
+    // 7.31 and 1234.567 s are the offsets the daemon probes to classify a preset as static.
+    for t in [7.31, 1234.567] {
+        assert_eq!(cool, white_frame(9000.0, t), "frame changed at {t} s");
+    }
+}
