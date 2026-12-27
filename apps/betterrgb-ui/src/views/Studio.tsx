@@ -56,6 +56,8 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
   const nameFocused = useRef(false);
   const paramsRef = useRef<Params>({});
   const compiledOk = compile?.ok === true;
+  // Time origin of the preview animation. A ref, so the frame loop and onParam share one clock that survives recompiles.
+  const previewStart = useRef<number>(performance.now());
 
   const say = (m: string) => {
     setFlash(m);
@@ -98,6 +100,8 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
       setDirty(false);
       setReport(null);
       paramsRef.current = {};
+      // Opening or creating a preset restarts the animation at t = 0; typing never comes through here.
+      previewStart.current = performance.now();
       runCompile(text);
     },
     [runCompile],
@@ -176,14 +180,13 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
     if (!compiledOk) return;
     let alive = true;
     let busy = false;
-    const t0 = performance.now();
     const tick = async () => {
       if (!alive || busy || document.hidden) return;
       busy = true;
       try {
         const r = await api<
           { ok: true; w: number; h: number; frame: string; render_us: number; per_led_ns: number; logs: string[] } | { ok: false; error: PresetError; logs?: string[] }
-        >("POST", "/api/studio/frame", { w: PW, h: PH, t: (performance.now() - t0) / 1000 });
+        >("POST", "/api/studio/frame", { w: PW, h: PH, t: (performance.now() - previewStart.current) / 1000 });
         if (!alive) return;
         if (r.ok) {
           if (canvas.current) paintRgb(canvas.current, b64ToBytes(r.frame), r.w, r.h);
@@ -204,13 +207,16 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
       alive = false;
       clearInterval(timer);
     };
-  }, [compiledOk, compile]);
+    // Depend only on whether a module exists: depending on `compile` would rebuild the timer on every recompile.
+  }, [compiledOk]);
 
   const onParam = (k: string, v: ParamValue) => {
     const next = { ...paramsRef.current, [k]: v };
     paramsRef.current = next;
     setParams(next);
-    api("POST", "/api/studio/frame", { w: PW, h: PH, t: 0, params: { [k]: v } }).catch(() => {});
+    // Send the param at the current preview time, so dragging a control doesn't flash the frame back to t = 0.
+    const t = (performance.now() - previewStart.current) / 1000;
+    api("POST", "/api/studio/frame", { w: PW, h: PH, t, params: { [k]: v } }).catch(() => {});
   };
 
   const save = async () => {
