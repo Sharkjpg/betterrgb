@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-// Usage text for the command line; its `status`, `devices` and `presets` entries advertise `--json` for status bars and scripts.
+// Usage text for the command line; its `status`, `devices`, `presets` and `params` entries advertise `--json` for status bars and scripts.
 const HELP: &str = "betterrgb-cli - BetterRGB command line
 
 PRESET TOOLS (no daemon needed):
@@ -25,6 +25,7 @@ DAEMON CLIENT:
   status [--json]                    Daemon, backend and active preset
   devices [--json]                   Devices with LED counts, bus, FPS cap, brightness
   presets [--json]                   Installed presets
+  params [--json]                    Active preset's control keys, values and ranges
   set-preset <id> [key=value]...     Activate a preset (optionally with parameters)
   random-preset                      Switch to a random other preset (for a hotkey)
   set-param <key=value>...           Change parameters of the active preset
@@ -42,7 +43,7 @@ DAEMON CLIENT:
 ";
 
 // Every word `run` accepts as a command; both completion scripts are filled from this one list.
-const COMMANDS: &str = "validate-preset validate new-preset preview completions status devices presets set-preset \
+const COMMANDS: &str = "validate-preset validate new-preset preview completions status devices presets params set-preset \
 random-preset set-param pause resume brightness device identify resync start-openrgb shutdown help -h --help -V --version";
 
 // Fish script. @COMMANDS@ is replaced with the list above.
@@ -112,6 +113,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         "status" => status_cmd(rest),
         "devices" => devices_cmd(rest),
         "presets" => presets_cmd(rest),
+        "params" => params_cmd(rest),
         "set-preset" => {
             let id = rest.first().ok_or("set-preset needs a preset id")?;
             let params = parse_kv(&rest[1..])?;
@@ -448,7 +450,7 @@ fn brightness_cmd(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-/// Reads the arguments of `status`, `devices` and `presets`: `true` for `--json`, an error for anything else.
+/// Reads the arguments of `status`, `devices`, `presets` and `params`: `true` for `--json`, an error for anything else.
 fn json_flag(cmd: &str, args: &[String]) -> Result<bool, String> {
     // A typo such as `--jsn` must fail, or a script would be handed the human-readable text.
     if args.iter().any(|a| a != "--json") {
@@ -542,6 +544,68 @@ fn presets_cmd(args: &[String]) -> Result<i32, String> {
             p["name"].as_str().unwrap_or("")
         );
     }
+    Ok(0)
+}
+
+/// Lists the active preset's controls from an `/api/status` response, one object per control.
+/// The list is empty when no preset is active or the preset declares no controls.
+fn param_rows(status: &Value) -> Vec<Value> {
+    let active = &status["active"];
+    let controls = active["controls"].as_array().cloned().unwrap_or_default();
+    controls
+        .iter()
+        .map(|c| {
+            // A missing or null entry in `params` means nothing is set, so the schema default applies.
+            let saved = c["id"].as_str().and_then(|id| active["params"].get(id)).filter(|v| !v.is_null());
+            let mut row = json!({ "key": c["id"], "type": c["type"], "value": saved.unwrap_or(&c["default"]) });
+            // Only sliders have a range and only dropdowns have choices; other types get neither field.
+            for field in ["min", "max", "step", "options"] {
+                if let Some(v) = c.get(field) {
+                    row[field] = v.clone();
+                }
+            }
+            row
+        })
+        .collect()
+}
+
+/// Formats the text that `params` prints: a JSON array, or one line per control.
+fn params_output(status: &Value, as_json: bool) -> String {
+    let rows = param_rows(status);
+    if as_json {
+        return json_document(Value::Array(rows));
+    }
+    // With nothing to list, say which of the two reasons applies.
+    if rows.is_empty() {
+        return match status["active"]["name"].as_str() {
+            Some(name) => format!("{name} has no controls"),
+            None => "no preset is active".to_string(),
+        };
+    }
+    // Strings are shown without JSON quotes, so they can be copied into `set-param`.
+    let text = |v: &Value| v.as_str().map(String::from).unwrap_or_else(|| v.to_string());
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            let mut line = format!("{:<20} {:<8} {}", text(&r["key"]), text(&r["type"]), text(&r["value"]));
+            // A slider shows its limits; a dropdown shows every accepted choice.
+            if let (Some(min), Some(max)) = (r.get("min"), r.get("max")) {
+                line.push_str(&format!("  [{min}..{max}]"));
+            }
+            if let Some(options) = r["options"].as_array() {
+                line.push_str(&format!("  [{}]", options.iter().map(text).collect::<Vec<_>>().join(", ")));
+            }
+            line
+        })
+        .collect();
+    lines.join("\n")
+}
+
+/// Runs `params`: reads the daemon status and prints the active preset's controls.
+fn params_cmd(args: &[String]) -> Result<i32, String> {
+    // Checked first, so a bad argument is reported even when the daemon is not running.
+    let as_json = json_flag("params", args)?;
+    println!("{}", params_output(&api("GET", "/api/status", None)?, as_json));
     Ok(0)
 }
 
@@ -688,7 +752,7 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
 // Unit tests for argument parsing, output formatting and the random preset choice; they need no running daemon.
 #[cfg(test)]
 mod tests {
-    use super::{brightness_target, completion_script, device_row, json_document, json_flag, preset_ids, preview, random_preset, run};
+    use super::{brightness_target, completion_script, device_row, json_document, json_flag, params_output, preset_ids, preview, random_preset, run};
     use super::{COMMANDS, HELP};
     use serde_json::{json, Value};
 
@@ -847,6 +911,27 @@ mod tests {
     fn completions_ids_skip_unusable_presets() {
         let v = json!([{ "id": "fire", "loaded": true }, { "id": "broken", "loaded": false }, { "id": "$(x)" }]);
         assert_eq!(preset_ids(&v), ["fire"]);
+    }
+
+    #[test]
+    // The set value wins, a missing one falls back, and a control without a range prints none.
+    fn params_merge_values_with_defaults() {
+        let s = json!({ "active": { "name": "P", "params": { "speed": 2.5 }, "controls": [
+            { "id": "speed", "type": "slider", "min": 0.0, "max": 5.0, "step": 0.5, "default": 1.0 },
+            { "id": "glow", "type": "toggle", "default": true } ] } });
+        let out: Value = serde_json::from_str(&params_output(&s, true)).unwrap();
+        assert_eq!((&out[0]["value"], &out[1]["value"]), (&json!(2.5), &json!(true)));
+        let want = format!("{:<20} {:<8} 2.5  [0.0..5.0]\n{:<20} {:<8} true", "speed", "slider", "glow", "toggle");
+        assert_eq!(params_output(&s, false), want);
+    }
+
+    #[test]
+    // No controls and no preset each give their own message, and an empty array as JSON.
+    fn params_empty_control_list() {
+        let bare = json!({ "active": { "name": "P", "params": {}, "controls": [] } });
+        assert_eq!(params_output(&bare, false), "P has no controls");
+        assert_eq!(params_output(&json!({ "active": null }), false), "no preset is active");
+        assert_eq!(params_output(&bare, true), "[]");
     }
 
     const IDS: [&str; 5] = ["aurora", "fire", "plasma", "test-pattern", "wave"];
