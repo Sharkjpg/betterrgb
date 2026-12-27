@@ -29,6 +29,7 @@ DAEMON CLIENT:
   set-preset <id> [key=value]...     Activate a preset (optionally with parameters)
   random-preset                      Switch to a random other preset (for a hotkey)
   set-param <key=value>...           Change parameters of the active preset
+  step-param <id> <delta>            Step a slider of the active preset (+0.1 / -0.1)
   reset-params                       Restore the active preset's default parameters
   pause | resume                     Blank / resume lighting
   brightness [0-100|+n|-n]           Show, set or step global brightness (+10 / -10)
@@ -45,7 +46,7 @@ DAEMON CLIENT:
 
 // Every word `run` accepts as a command; both completion scripts are filled from this one list.
 const COMMANDS: &str = "validate-preset validate new-preset preview completions status devices presets params set-preset \
-random-preset set-param reset-params pause resume brightness device identify resync start-openrgb shutdown help -h --help -V --version";
+random-preset set-param step-param reset-params pause resume brightness device identify resync start-openrgb shutdown help -h --help -V --version";
 
 // Fish script. @COMMANDS@ is replaced with the list above.
 const FISH: &str = include_str!("completions.fish");
@@ -123,6 +124,8 @@ fn run(args: &[String]) -> Result<i32, String> {
         // One random switch per run, made for hotkeys.
         "random-preset" => random_preset_cmd(),
         "set-param" => daemon_print(api("PATCH", "/api/active/params", Some(Value::Object(parse_kv(rest)?)))?),
+        // Moves one slider relative to its current value, made for hotkeys.
+        "step-param" => step_param_cmd(rest),
         // Sends the same request as the Gallery's "Reset to defaults" button.
         "reset-params" => reset_params_cmd(rest),
         "pause" => daemon_print(api("POST", "/api/settings", Some(json!({ "paused": true })))?),
@@ -624,6 +627,50 @@ fn params_cmd(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
+/// Splits the `step-param` arguments into the control id and a finite delta.
+fn step_param_args(args: &[String]) -> Result<(&str, f64), String> {
+    // Taken by position, so a delta such as `-5` is never mistaken for a flag.
+    let [id, delta] = args else {
+        return Err("usage: betterrgb-cli step-param <id> <delta> (e.g. speed +0.1)".into());
+    };
+    // Rust also parses "NaN" and "inf" as numbers, and overflows 1e999 to infinity.
+    let step = delta.parse::<f64>().ok().filter(|d| d.is_finite());
+    Ok((id, step.ok_or_else(|| format!("delta must be a finite number, got '{delta}'"))?))
+}
+
+/// Calculates the value of control `id` after a step of `delta`, from an `/api/status` response.
+fn step_param_value(status: &Value, id: &str, delta: f64) -> Result<f64, String> {
+    // Without a preset every id would look unknown, so name the real reason.
+    if status["active"].is_null() {
+        return Err("no active preset".into());
+    }
+    let rows = param_rows(status);
+    let row = rows.iter().find(|r| r["key"] == id).ok_or_else(|| format!("unknown control '{id}' (see `betterrgb-cli params`)"))?;
+    // Only sliders carry a numeric value and a range; colors, toggles and dropdowns stop here.
+    let (Some(value), Some(min), Some(max)) = (row["value"].as_f64(), row["min"].as_f64(), row["max"].as_f64()) else {
+        return Err(format!("'{id}' is a {} control, not a number", row["type"].as_str().unwrap_or("non-numeric")));
+    };
+    // Nine decimals drop binary noise (0.1 + 0.2) but keep any useful step.
+    let mut next: f64 = format!("{:.9}", value + delta).parse().map_err(|_| "bad result")?;
+    // The schema has no integer type: a slider with a whole minimum and step is its integer form.
+    if min.fract() == 0.0 && row["step"].as_f64().is_some_and(|s| s.fract() == 0.0) {
+        next = next.round();
+    }
+    // Clamping last keeps the limits exact; adding 0.0 turns -0 into 0 for printing.
+    Ok(next.clamp(min, max) + 0.0)
+}
+
+/// Runs `step-param`: reads the current value, sends the stepped one and prints it.
+fn step_param_cmd(args: &[String]) -> Result<i32, String> {
+    // Validation comes first, so a usage error returns before the daemon is contacted.
+    let (id, delta) = step_param_args(args)?;
+    let value = step_param_value(&api("GET", "/api/status", None)?, id, delta)?;
+    // Same request as `set-param`; at a limit it resends the limit and still succeeds.
+    api("PATCH", "/api/active/params", Some(json!({ id: value })))?;
+    println!("{id}={value}");
+    Ok(0)
+}
+
 /// Rejects any argument to `reset-params`; it has none to take.
 fn reset_params_args(args: &[String]) -> Result<(), String> {
     // Anything extra is a mistyped call, which must not change the lights.
@@ -793,7 +840,7 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
 // Unit tests for argument parsing, output formatting and the random preset choice; they need no running daemon.
 #[cfg(test)]
 mod tests {
-    use super::{brightness_target, completion_script, device_row, json_document, json_flag, param_ids, params_output, preset_ids, preview, random_preset, reset_params_args, reset_params_line, run};
+    use super::{brightness_target, completion_script, device_row, json_document, json_flag, param_ids, params_output, preset_ids, preview, random_preset, reset_params_args, reset_params_line, run, step_param_value};
     use super::{COMMANDS, HELP};
     use serde_json::{json, Value};
 
@@ -815,6 +862,55 @@ mod tests {
     fn reset_params_names_reset_preset() {
         let line = reset_params_line(&json!({ "active": { "id": "plasma" } })).unwrap();
         assert!(line.contains("plasma"), "{line}");
+    }
+
+    /// Steps control `id` of a sample preset: fractional `speed`, whole-number `count`, toggle, color and dropdown.
+    fn step(id: &str, delta: f64) -> Result<f64, String> {
+        let s = json!({ "active": { "params": { "speed": 0.2 }, "controls": [
+            { "id": "speed", "type": "slider", "min": 0.05, "max": 1.0, "step": 0.05, "default": 0.5 },
+            { "id": "count", "type": "slider", "min": 1.0, "max": 8.0, "step": 1.0, "default": 4.0 },
+            { "id": "glow", "type": "toggle", "default": true }, { "id": "tint", "type": "color", "default": "#ff0000" },
+            { "id": "mode", "type": "dropdown", "options": ["a"], "default": "a" } ] } });
+        step_param_value(&s, id, delta)
+    }
+
+    #[test]
+    // Steps go both ways without float noise, and an unset control starts from its default.
+    fn step_param_up_down_without_float_noise() {
+        assert_eq!(step("speed", 0.1).unwrap().to_string(), "0.3");
+        assert_eq!(step("speed", -0.1).unwrap().to_string(), "0.1");
+        assert_eq!(step("count", 1.0), Ok(5.0));
+    }
+
+    #[test]
+    // Both limits hold, even for the largest finite delta; whole-number sliders round.
+    fn step_param_clamps_and_rounds_integers() {
+        assert_eq!((step("speed", f64::MAX), step("speed", -5.0)), (Ok(1.0), Ok(0.05)));
+        assert_eq!((step("count", 1.6), step("count", -1.6)), (Ok(6.0), Ok(2.0)));
+    }
+
+    #[test]
+    // Each unusable target names its own reason.
+    fn step_param_rejects_unknown_and_non_numeric() {
+        assert!(step("nope", 1.0).unwrap_err().contains("unknown control 'nope'"));
+        for id in ["glow", "tint", "mode"] {
+            assert!(step(id, 1.0).unwrap_err().contains("not a number"), "{id}");
+        }
+        assert_eq!(step_param_value(&json!({ "active": null }), "speed", 1.0), Err("no active preset".to_string()));
+    }
+
+    #[test]
+    // Going through `run` shows these errors come before any daemon call; signed deltas parse.
+    fn step_param_checks_arguments() {
+        let words = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for bad in [&["step-param"][..], &["step-param", "speed"], &["step-param", "speed", "1", "2"]] {
+            assert!(run(&words(bad)).unwrap_err().starts_with("usage: betterrgb-cli step-param"));
+        }
+        for bad in ["NaN", "inf", "-inf", "1e999", "x", ""] {
+            assert!(run(&words(&["step-param", "speed", bad])).unwrap_err().starts_with("delta must be"), "{bad}");
+        }
+        assert_eq!(super::step_param_args(&words(&["speed", "-5"])), Ok(("speed", -5.0)));
+        assert_eq!(super::step_param_args(&words(&["speed", "+0.1"])), Ok(("speed", 0.1)));
     }
 
     /// Runs the parser on a single argument with the given current brightness.

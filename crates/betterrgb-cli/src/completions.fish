@@ -18,5 +18,8 @@ end
 # set-param takes no files; names come from the daemon at Tab time and end in `=`, as `key=value` needs.
 complete -c betterrgb-cli -n '__fish_seen_subcommand_from set-param' -f
 complete -c betterrgb-cli -n '__betterrgb_cli_naming_param' -a '(betterrgb-cli params --ids 2>/dev/null | string replace -r \'$\' =)'
+# step-param takes a plain name first, without `=`; the delta after it is typed by hand.
+complete -c betterrgb-cli -n '__fish_seen_subcommand_from step-param' -f
+complete -c betterrgb-cli -n '__betterrgb_cli_at step-param' -a '(betterrgb-cli params --ids 2>/dev/null)'
 complete -c betterrgb-cli -n '__betterrgb_cli_at status devices presets params' -f -a '--json'
 complete -c betterrgb-cli -n '__betterrgb_cli_at completions' -f -a 'fish bash'

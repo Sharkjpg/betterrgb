@@ -24,6 +24,8 @@ _betterrgb_cli() {
                     fi
                 fi
                 ;;
+            # Only the first argument is a name; the delta after it is typed by hand.
+            step-param) ((COMP_CWORD == 2)) && words="$(betterrgb-cli params --ids 2>/dev/null)" ;;
             status | devices | presets | params) ((COMP_CWORD == 2)) && words="--json" ;;
             completions) ((COMP_CWORD == 2)) && words="fish bash" ;;
             # Every other command keeps normal file completion.
