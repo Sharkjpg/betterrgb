@@ -7,6 +7,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+// Usage text for the command line; its `status` and `devices` entries advertise `--json` for status bars and scripts.
 const HELP: &str = "betterrgb-cli - BetterRGB command line
 
 PRESET TOOLS (no daemon needed):
@@ -22,7 +23,6 @@ PRESET TOOLS (no daemon needed):
 DAEMON CLIENT:
   status [--json]                    Daemon, backend and active preset
   devices [--json]                   Devices with LED counts, bus, FPS cap, brightness
-                                     (--json prints the daemon's response for scripts)
   presets                            Installed presets
   set-preset <id> [key=value]...     Activate a preset (optionally with parameters)
   random-preset                      Switch to a random other preset (for a hotkey)
