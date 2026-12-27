@@ -66,6 +66,7 @@ export default function Gallery({
   // Daemon values fetched after an edit or a failed reset. Polls skipped meanwhile do not change the
   // key above again, so this state is what triggers the catch-up. `params` is missing if the fetch failed.
   const [resync, setResync] = useState<{ preset: string; params?: Params } | null>(null);
+  // Reads the daemon's current values for `preset`; resolves to undefined if it cannot.
   const fetchParams = (preset: string) =>
     get<Status>("/api/status")
       // Keep the values only if the same preset is still active on the daemon.
@@ -341,6 +342,7 @@ export default function Gallery({
                     let next: Status;
                     try {
                       next = await api<Status>("POST", "/api/active/reset");
+                      // A rejected reset request lands here; resync the controls and skip the success updates.
                     } catch {
                       // The reset failed and the queued edit is gone: show what the daemon really has.
                       setResync({ preset: sel.id, params: await fetchParams(sel.id) });
