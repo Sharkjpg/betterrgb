@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New static Color Wheel preset arranges the hues around an adjustable center, in either direction.
 - `betterrgb-cli reset-params` restores the active preset's default parameters.
 - Fish and bash Tab completion now offers the active preset's control names after `set-param`.
 - `betterrgb-cli params` lists the active preset's controls, values and ranges (`--json` for scripts).

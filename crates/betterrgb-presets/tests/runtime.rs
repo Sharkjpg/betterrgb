@@ -672,3 +672,32 @@ fn rings_alternate_from_the_center_and_are_static() {
         assert_eq!(out, [red, blue, red, blue, blue].concat(), "wrong bands at {t} s");
     }
 }
+
+#[test]
+/// Hues sit a quarter turn apart around the center, the direction mirrors them and time changes nothing.
+fn color_wheel_follows_the_angle_and_is_static() {
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "color-wheel").expect("color-wheel is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("color-wheel", src).unwrap();
+    // The daemon treats a preset with an `update` hook as animated.
+    assert!(!m.has_update(), "an update hook would keep the daemon rendering");
+    // Hues 0, 1/4, 1/2 and 3/4 of a turn.
+    let (red, lime, cyan, violet) = ([255, 0, 0], [128, 255, 0], [0, 255, 255], [128, 0, 255]);
+    // Reversing swaps the points below and above the center; right and left keep their hues.
+    for (direction, below, above) in [("Clockwise", lime, violet), ("Counterclockwise", violet, lime)] {
+        let mut params = ParamMap::new();
+        params.insert("direction".into(), ParamValue::Choice(direction.into()));
+        let mut inst = rt.instantiate(&m, &params).unwrap();
+        // Right of, below, left of and above the default center, then the center itself.
+        inst.set_positions(&rt, &[(1.0, 0.5), (0.5, 1.0), (0.0, 0.5), (0.5, 0.0), (0.5, 0.5)]).unwrap();
+        // 7.31 and 1234.567 s are the offsets the daemon probes to classify a preset as static.
+        for t in [0.0, 7.31, 1234.567] {
+            // A NaN color at the center would read back black and fail the comparison below.
+            inst.render_range(&rt, t, 0, 5).unwrap();
+            let mut out = Vec::new();
+            inst.read_rgb(&mut out);
+            // The center has no angle and takes the starting hue, red.
+            assert_eq!(out, [red, below, cyan, above, red].concat(), "wrong hues: {direction} at {t} s");
+        }
+    }
+}
