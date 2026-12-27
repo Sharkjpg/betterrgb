@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `betterrgb-cli params` lists the active preset's controls, values and ranges (`--json` for scripts).
 - New Static Rainbow preset spreads the full color wheel across the setup without animating.
 - New static White preset with a color temperature slider from warm (2000 K) to cool (9000 K).
 - `betterrgb-cli presets --json` prints the preset list as JSON for launcher menus and scripts.

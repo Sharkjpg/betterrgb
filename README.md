@@ -86,6 +86,7 @@ betterrgb-cli status | devices | presets
 betterrgb-cli status --json                        # daemon status as JSON, for status bars
 betterrgb-cli devices --json                       # device list as JSON, for scripts
 betterrgb-cli presets --json | jq -r '.[].id'      # preset ids, one per line, for a launcher menu
+betterrgb-cli params                               # active preset's control keys, values and ranges
 betterrgb-cli completions fish > ~/.config/fish/completions/betterrgb-cli.fish   # Tab completion (fish)
 betterrgb-cli completions bash > ~/.local/share/bash-completion/completions/betterrgb-cli   # bash; the folder must exist
 betterrgb-cli set-preset plasma speed=1.5

@@ -12,7 +12,7 @@ _betterrgb_cli() {
         case "${COMP_WORDS[1]}" in
             # Ids come from the daemon at Tab time; with no daemon the list is empty and errors are discarded.
             set-preset) ((COMP_CWORD == 2)) && words="$(betterrgb-cli presets --ids 2>/dev/null)" ;;
-            status | devices | presets) ((COMP_CWORD == 2)) && words="--json" ;;
+            status | devices | presets | params) ((COMP_CWORD == 2)) && words="--json" ;;
             completions) ((COMP_CWORD == 2)) && words="fish bash" ;;
             # Every other command keeps normal file completion.
             *) compopt -o default ;;
