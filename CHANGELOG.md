@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New static White preset with a color temperature slider from warm (2000 K) to cool (9000 K).
 - `betterrgb-cli presets --json` prints the preset list as JSON for launcher menus and scripts.
   `presets` now rejects any argument other than `--json`.
 - New static Corners preset blends four corner colors across the whole setup.
