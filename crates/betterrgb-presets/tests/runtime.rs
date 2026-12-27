@@ -611,3 +611,38 @@ fn white_follows_color_temperature_and_is_static() {
         assert_eq!(cool, white_frame(9000.0, t), "frame changed at {t} s");
     }
 }
+
+/// Renders the built-in Static Rainbow preset at `angle` and time `t`, returning RGB bytes for the
+/// top left, top right, bottom left and a point a third of the way along the top edge.
+fn static_rainbow_frame(angle: f64, t: f64) -> Vec<u8> {
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "static-rainbow").expect("static-rainbow is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("static-rainbow", src).unwrap();
+    // The daemon treats a preset with an `update` hook as animated.
+    assert!(!m.has_update(), "an update hook would keep the daemon rendering");
+    // Only the angle is set; the other controls keep their defaults.
+    let mut params = ParamMap::new();
+    params.insert("angle".into(), ParamValue::Number(angle));
+    let mut inst = rt.instantiate(&m, &params).unwrap();
+    inst.set_positions(&rt, &[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0 / 3.0, 0.0)]).unwrap();
+    inst.render_range(&rt, t, 0, 4).unwrap();
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    out
+}
+
+#[test]
+/// Hue follows only x at 0 degrees and only y at 90, a third of the way is green and time changes nothing.
+fn static_rainbow_follows_the_angle_and_is_static() {
+    let across = static_rainbow_frame(0.0, 0.0);
+    // A full turn: both ends are red, and moving down changes nothing.
+    assert_eq!(&across[0..9], &[255, 0, 0, 255, 0, 0, 255, 0, 0]);
+    assert_eq!(&across[9..12], &[0, 255, 0]);
+    // At 90 degrees, points that differ only in x share one color.
+    let down = static_rainbow_frame(90.0, 0.0);
+    assert_eq!((&down[0..3], &down[3..6]), (&down[9..12], &down[9..12]));
+    // 7.31 and 1234.567 s are the offsets the daemon probes to classify a preset as static.
+    for t in [7.31, 1234.567] {
+        assert_eq!(across, static_rainbow_frame(0.0, t), "frame changed at {t} s");
+    }
+}
