@@ -182,6 +182,8 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
     if (!compiledOk) return;
     let alive = true;
     let busy = false;
+    // True from a recovery recompile until a frame answers with anything but "nothing compiled yet"; it allows one attempt per loss.
+    let recompiled = false;
     const tick = async () => {
       if (!alive || busy || document.hidden) return;
       busy = true;
@@ -190,16 +192,20 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
           { ok: true; w: number; h: number; frame: string; render_us: number; per_led_ns: number; logs: string[] } | { ok: false; error: PresetError; logs?: string[] }
         >("POST", "/api/studio/frame", { w: PW, h: PH, t: (performance.now() - previewStart.current) / 1000 });
         if (!alive) return;
+        // Any other answer means the daemon holds a module again, so a later loss may be recompiled once more.
+        if (r.ok || r.error.message !== "nothing compiled yet") recompiled = false;
         if (r.ok) {
           if (canvas.current) paintRgb(canvas.current, b64ToBytes(r.frame), r.w, r.h);
           setPerf((p) => (p && Math.abs(p.us - r.render_us) < 3 ? p : { us: r.render_us, ns: r.per_led_ns }));
           setFrameErr(null);
           // A failed frame reporting no compiled module is recoverable by recompiling, so it is handled apart from real frame errors.
-        } else if (r.error.message === "nothing compiled yet") {
+        } else if (r.error.message === "nothing compiled yet" && !recompiled) {
           // The daemon drops the studio module after 10 s without studio requests (e.g. while the page is hidden).
           // Recompile the editor buffer with the current params; previewStart is untouched, so the animation clock carries on.
           // `busy` stays set until this resolves, so later ticks don't start a second recompile.
           // A failed compile clears compiledOk, which shows the error and stops this loop.
+          // If the compile succeeds but the next frame still finds no module, the branch below shows the error instead of looping.
+          recompiled = true;
           await runCompile(source());
         } else {
           setFrameErr(`${r.error.kind}: ${r.error.message}`);
