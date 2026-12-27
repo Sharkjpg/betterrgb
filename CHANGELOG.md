@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `betterrgb-cli presets --json` prints the preset list as JSON for launcher menus and scripts.
+  `presets` now rejects any argument other than `--json`.
 - New static Corners preset blends four corner colors across the whole setup.
 - `betterrgb-cli devices --json` prints the device list as JSON for scripts. `status` and
   `devices` now reject any argument other than `--json`.

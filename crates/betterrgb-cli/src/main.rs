@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-// Usage text for the command line; its `status` and `devices` entries advertise `--json` for status bars and scripts.
+// Usage text for the command line; its `status`, `devices` and `presets` entries advertise `--json` for status bars and scripts.
 const HELP: &str = "betterrgb-cli - BetterRGB command line
 
 PRESET TOOLS (no daemon needed):
@@ -23,7 +23,7 @@ PRESET TOOLS (no daemon needed):
 DAEMON CLIENT:
   status [--json]                    Daemon, backend and active preset
   devices [--json]                   Devices with LED counts, bus, FPS cap, brightness
-  presets                            Installed presets
+  presets [--json]                   Installed presets
   set-preset <id> [key=value]...     Activate a preset (optionally with parameters)
   random-preset                      Switch to a random other preset (for a hotkey)
   set-param <key=value>...           Change parameters of the active preset
@@ -80,7 +80,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         "preview" => preview(rest),
         "status" => status_cmd(rest),
         "devices" => devices_cmd(rest),
-        "presets" => presets_cmd(),
+        "presets" => presets_cmd(rest),
         "set-preset" => {
             let id = rest.first().ok_or("set-preset needs a preset id")?;
             let params = parse_kv(&rest[1..])?;
@@ -417,7 +417,7 @@ fn brightness_cmd(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-/// Reads the arguments of `status` and `devices`: `true` for `--json`, an error for anything else.
+/// Reads the arguments of `status`, `devices` and `presets`: `true` for `--json`, an error for anything else.
 fn json_flag(cmd: &str, args: &[String]) -> Result<bool, String> {
     // A typo such as `--jsn` must fail, or a script would be handed the human-readable text.
     if args.iter().any(|a| a != "--json") {
@@ -484,8 +484,17 @@ fn device_row(d: &Value) -> String {
     )
 }
 
-fn presets_cmd() -> Result<i32, String> {
+/// Fetches the preset list from the daemon and prints it as a table, or as JSON with `--json`.
+fn presets_cmd(args: &[String]) -> Result<i32, String> {
+    // Checked first, so a bad argument is reported even when the daemon is not running.
+    let as_json = json_flag("presets", args)?;
     let v = api("GET", "/api/presets", None)?;
+    // JSON mode returns before the table rows, so stdout holds only the document.
+    if as_json {
+        println!("{}", json_document(v));
+        return Ok(0);
+    }
+    // One line per preset, in the order the daemon reports them.
     for p in v.as_array().cloned().unwrap_or_default() {
         let star = if p["favorite"].as_bool().unwrap_or(false) { "★" } else { " " };
         let active = if p["active"].as_bool().unwrap_or(false) { "▶" } else { " " };
@@ -738,6 +747,31 @@ mod tests {
             "list": [{ "X-BetterRGB-Token": "c", "key": "k" }] });
         let out: Value = serde_json::from_str(&json_document(v)).unwrap();
         assert_eq!(out, json!({ "leds": 8, "list": [{ "key": "k" }] }));
+    }
+
+    #[test]
+    // A menu built from the document must be able to offer every preset the daemon listed.
+    fn presets_json_keeps_every_id() {
+        // One loaded preset and one that failed to load, which the daemon still lists.
+        let v = json!([{ "id": "fire", "name": "Fire", "loaded": true },
+            { "id": "broken", "category": null, "loaded": false }]);
+        let out: Value = serde_json::from_str(&json_document(v.clone())).unwrap();
+        assert_eq!(out, v);
+    }
+
+    #[test]
+    // Scripts must get an empty array, not empty output, when there are no presets.
+    fn presets_json_empty_list_is_valid() {
+        assert_eq!(serde_json::from_str::<Value>(&json_document(json!([]))).unwrap(), json!([]));
+    }
+
+    #[test]
+    // A typo or an extra word must give the usage error before the daemon is contacted.
+    fn presets_json_rejects_unknown_argument() {
+        for bad in [vec!["--jsn"], vec!["--json", "extra"]] {
+            let args: Vec<String> = std::iter::once("presets").chain(bad).map(String::from).collect();
+            assert_eq!(run(&args), Err("usage: betterrgb-cli presets [--json]".to_string()));
+        }
     }
 
     const IDS: [&str; 5] = ["aurora", "fire", "plasma", "test-pattern", "wave"];
