@@ -124,7 +124,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         "random-preset" => random_preset_cmd(),
         "set-param" => daemon_print(api("PATCH", "/api/active/params", Some(Value::Object(parse_kv(rest)?)))?),
         // Sends the same request as the Gallery's "Reset to defaults" button.
-        "reset-params" => reset_params(rest, || api("POST", "/api/active/reset", None)).map(|line| { println!("{line}"); 0 }),
+        "reset-params" => reset_params_cmd(rest),
         "pause" => daemon_print(api("POST", "/api/settings", Some(json!({ "paused": true })))?),
         "resume" => daemon_print(api("POST", "/api/settings", Some(json!({ "paused": false })))?),
         // Show, set or step the global (master) brightness.
@@ -624,17 +624,30 @@ fn params_cmd(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-/// Runs `reset-params` and returns the line to print. `send` performs the daemon request, so tests need no daemon.
-fn reset_params(args: &[String], send: impl FnOnce() -> Result<Value, String>) -> Result<String, String> {
-    // Checked before `send`, so a mistyped call never changes the lights.
+/// Rejects any argument to `reset-params`; it has none to take.
+fn reset_params_args(args: &[String]) -> Result<(), String> {
+    // Anything extra is a mistyped call, which must not change the lights.
     if !args.is_empty() {
         return Err("usage: betterrgb-cli reset-params".into());
     }
-    // A stopped daemon and its own "no active preset" refusal pass through unchanged.
-    let status = send()?;
-    // The reply is the status after the reset; without an id in it there is no preset to name.
+    Ok(())
+}
+
+/// Turns the daemon's reply (the status after the reset) into the line to print.
+fn reset_params_line(status: &Value) -> Result<String, String> {
+    // Without an active preset id there is no preset to name, so this is an error.
     let id = status["active"]["id"].as_str().ok_or("no active preset")?;
     Ok(format!("reset {id} to its default parameters"))
+}
+
+/// Runs `reset-params`: validates, sends the reset request and prints which preset was reset.
+fn reset_params_cmd(args: &[String]) -> Result<i32, String> {
+    // Validation comes first, so a usage error returns before the daemon is contacted.
+    reset_params_args(args)?;
+    // A stopped daemon and its own "no active preset" refusal pass through unchanged.
+    let status = api("POST", "/api/active/reset", None)?;
+    println!("{}", reset_params_line(&status)?);
+    Ok(0)
 }
 
 /// Picks a preset id from `ids` using `seed`, or `None` when nothing is eligible.
@@ -780,23 +793,28 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
 // Unit tests for argument parsing, output formatting and the random preset choice; they need no running daemon.
 #[cfg(test)]
 mod tests {
-    use super::{brightness_target, completion_script, device_row, json_document, json_flag, param_ids, params_output, preset_ids, preview, random_preset, reset_params, run};
+    use super::{brightness_target, completion_script, device_row, json_document, json_flag, param_ids, params_output, preset_ids, preview, random_preset, reset_params_args, reset_params_line, run};
     use super::{COMMANDS, HELP};
     use serde_json::{json, Value};
 
     #[test]
-    // An extra argument is a usage error, and the request must never be sent.
+    // An extra argument is a usage error; no argument passes.
     fn reset_params_rejects_extra_argument() {
-        let got = reset_params(&["fire".to_string()], || panic!("daemon was contacted"));
-        assert_eq!(got, Err("usage: betterrgb-cli reset-params".to_string()));
+        assert_eq!(reset_params_args(&["fire".to_string()]), Err("usage: betterrgb-cli reset-params".to_string()));
+        assert_eq!(reset_params_args(&[]), Ok(()));
     }
 
     #[test]
-    // Both the daemon's refusal and a reply with no active preset must end in the same clear error.
+    // A reply with no active preset must end in a clear error.
     fn reset_params_reports_no_active_preset() {
-        let none = Err("no active preset".to_string());
-        assert_eq!(reset_params(&[], || Err("no active preset".into())), none);
-        assert_eq!(reset_params(&[], || Ok(json!({ "active": null }))), none);
+        assert_eq!(reset_params_line(&json!({ "active": null })), Err("no active preset".to_string()));
+    }
+
+    #[test]
+    // The success line names the preset the daemon says was reset.
+    fn reset_params_names_reset_preset() {
+        let line = reset_params_line(&json!({ "active": { "id": "plasma" } })).unwrap();
+        assert!(line.contains("plasma"), "{line}");
     }
 
     /// Runs the parser on a single argument with the given current brightness.
