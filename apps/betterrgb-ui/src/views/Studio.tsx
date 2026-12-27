@@ -194,6 +194,7 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
           if (canvas.current) paintRgb(canvas.current, b64ToBytes(r.frame), r.w, r.h);
           setPerf((p) => (p && Math.abs(p.us - r.render_us) < 3 ? p : { us: r.render_us, ns: r.per_led_ns }));
           setFrameErr(null);
+          // A failed frame reporting no compiled module is recoverable by recompiling, so it is handled apart from real frame errors.
         } else if (r.error.message === "nothing compiled yet") {
           // The daemon drops the studio module after 10 s without studio requests (e.g. while the page is hidden).
           // Recompile the editor buffer with the current params; previewStart is untouched, so the animation clock carries on.
