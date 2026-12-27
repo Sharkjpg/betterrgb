@@ -125,6 +125,7 @@ export default function Gallery({
     };
   }, [visibleKey]);
 
+  // Debounced push of parameter edits, created once so successive edits share the same 50 ms timer.
   const pushParams = useMemo(
     () =>
       debounce(
