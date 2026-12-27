@@ -660,7 +660,8 @@ fn rings_alternate_from_the_center_and_are_static() {
     params.insert("color_1".into(), ParamValue::Color(Rgb::new(255, 0, 0)));
     params.insert("color_2".into(), ParamValue::Color(Rgb::new(0, 0, 255)));
     let mut inst = rt.instantiate(&m, &params).unwrap();
-    // Middle of bands 0 to 3 to the right of the center, then the farthest corner (last band).
+    // The center (band 0), two samples to its right (middle of bands 1 and 2), then two opposite
+    // corners (outer edge of the last band, 3).
     inst.set_positions(&rt, &[(0.5, 0.5), (0.76, 0.5), (0.95, 0.5), (0.0, 0.0), (1.0, 1.0)]).unwrap();
     // 7.31 and 1234.567 s are the offsets the daemon probes to classify a preset as static.
     for t in [0.0, 7.31, 1234.567] {
