@@ -91,6 +91,7 @@ betterrgb-cli completions fish > ~/.config/fish/completions/betterrgb-cli.fish  
 betterrgb-cli completions bash > ~/.local/share/bash-completion/completions/betterrgb-cli   # bash; the folder must exist
 betterrgb-cli set-preset plasma speed=1.5
 betterrgb-cli random-preset                        # switch to a random other preset, for a hotkey
+betterrgb-cli step-param speed +0.1                # step a slider up or down (-0.1), for a hotkey; steps sent at the same moment can get lost
 betterrgb-cli reset-params                         # restore the active preset's default parameters
 betterrgb-cli device mock:gpu-bar --fps 10 --brightness 60
 betterrgb-cli brightness                           # show overall brightness
