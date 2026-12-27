@@ -71,6 +71,8 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
       const r = await api<Compile>("POST", "/api/studio/compile", { source: src, params: paramsRef.current });
       setCompile(r);
       if (r.ok) {
+        // A fresh module makes any earlier frame error stale, so take it off the screen.
+        setFrameErr(null);
         paramsRef.current = r.params;
         setParams(r.params);
         // Follow edits to meta.name in the code, unless the user is typing in the name field.
@@ -192,6 +194,12 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
           if (canvas.current) paintRgb(canvas.current, b64ToBytes(r.frame), r.w, r.h);
           setPerf((p) => (p && Math.abs(p.us - r.render_us) < 3 ? p : { us: r.render_us, ns: r.per_led_ns }));
           setFrameErr(null);
+        } else if (r.error.message === "nothing compiled yet") {
+          // The daemon drops the studio module after 10 s without studio requests (e.g. while the page is hidden).
+          // Recompile the editor buffer with the current params; previewStart is untouched, so the animation clock carries on.
+          // `busy` stays set until this resolves, so later ticks don't start a second recompile.
+          // A failed compile clears compiledOk, which shows the error and stops this loop.
+          await runCompile(source());
         } else {
           setFrameErr(`${r.error.kind}: ${r.error.message}`);
         }
