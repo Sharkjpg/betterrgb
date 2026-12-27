@@ -650,17 +650,21 @@ fn step_param_value(status: &Value, id: &str, delta: f64) -> Result<f64, String>
     let (Some(value), Some(min), Some(max)) = (row["value"].as_f64(), row["min"].as_f64(), row["max"].as_f64()) else {
         return Err(format!("'{id}' is a {} control, not a number", row["type"].as_str().unwrap_or("non-numeric")));
     };
-    // Nine decimals drop binary noise (0.1 + 0.2) but keep any useful step.
-    let mut next: f64 = format!("{:.9}", value + delta).parse().map_err(|_| "bad result")?;
-    // The schema has no integer type: a slider with a whole minimum and step is its integer form.
-    if min.fract() == 0.0 && row["step"].as_f64().is_some_and(|s| s.fract() == 0.0) {
-        next = next.round();
+    // `f64::clamp` panics on reversed limits, so malformed status data must stop here.
+    if min > max {
+        return Err(format!("'{id}' has invalid limits: min {min} is above max {max}"));
     }
+    // An exact decimal sum has no more decimals than its longer operand, so rounding there drops only binary noise.
+    let decimals = |n: f64| n.to_string().split_once('.').map_or(0, |(_, d)| d.len());
+    let places = decimals(value).max(decimals(delta));
+    let next: f64 = format!("{:.places$}", value + delta).parse().map_err(|_| "bad result")?;
+    // No whole-number rounding: the schema has no integer type, and `Control::coerce` accepts fractions on every slider.
     // Clamping last keeps the limits exact; adding 0.0 turns -0 into 0 for printing.
     Ok(next.clamp(min, max) + 0.0)
 }
 
 /// Runs `step-param`: reads the current value, sends the stepped one and prints it.
+/// The read and the write are separate requests, so a change made between them (e.g. by a second run) is lost.
 fn step_param_cmd(args: &[String]) -> Result<i32, String> {
     // Validation comes first, so a usage error returns before the daemon is contacted.
     let (id, delta) = step_param_args(args)?;
@@ -842,6 +846,7 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
 mod tests {
     use super::{brightness_target, completion_script, device_row, json_document, json_flag, param_ids, params_output, preset_ids, preview, random_preset, reset_params_args, reset_params_line, run, step_param_value};
     use super::{COMMANDS, HELP};
+    use betterrgb_presets::schema::{Control, ParamValue};
     use serde_json::{json, Value};
 
     #[test]
@@ -864,35 +869,43 @@ mod tests {
         assert!(line.contains("plasma"), "{line}");
     }
 
-    /// Steps control `id` of a sample preset: fractional `speed`, whole-number `count`, toggle, color and dropdown.
+    /// Steps control `id` of a sample preset: `speed`, `bad` with reversed limits, toggle, color and dropdown.
     fn step(id: &str, delta: f64) -> Result<f64, String> {
         let s = json!({ "active": { "params": { "speed": 0.2 }, "controls": [
             { "id": "speed", "type": "slider", "min": 0.05, "max": 1.0, "step": 0.05, "default": 0.5 },
-            { "id": "count", "type": "slider", "min": 1.0, "max": 8.0, "step": 1.0, "default": 4.0 },
+            { "id": "bad", "type": "slider", "min": 2.0, "max": 1.0, "step": 0.1, "default": 1.5 },
             { "id": "glow", "type": "toggle", "default": true }, { "id": "tint", "type": "color", "default": "#ff0000" },
             { "id": "mode", "type": "dropdown", "options": ["a"], "default": "a" } ] } });
         step_param_value(&s, id, delta)
     }
 
     #[test]
-    // Steps go both ways without float noise, and an unset control starts from its default.
+    // Steps go both ways without float noise, and tiny ones are kept.
     fn step_param_up_down_without_float_noise() {
         assert_eq!(step("speed", 0.1).unwrap().to_string(), "0.3");
         assert_eq!(step("speed", -0.1).unwrap().to_string(), "0.1");
-        assert_eq!(step("count", 1.0), Ok(5.0));
+        assert_eq!(step("speed", 1e-10).unwrap().to_string(), "0.2000000001");
     }
 
     #[test]
-    // Both limits hold, even for the largest finite delta; whole-number sliders round.
-    fn step_param_clamps_and_rounds_integers() {
+    // Both limits hold, even for the largest finite delta.
+    fn step_param_clamps_at_both_limits() {
         assert_eq!((step("speed", f64::MAX), step("speed", -5.0)), (Ok(1.0), Ok(0.05)));
-        assert_eq!((step("count", 1.6), step("count", -1.6)), (Ok(6.0), Ok(2.0)));
     }
 
     #[test]
-    // Each unusable target names its own reason.
+    // Built from the real schema type: whole bounds and step do not make a slider an integer, so 4.5 (default 4 plus 0.5) is kept.
+    fn step_param_keeps_fractions_the_schema_accepts() {
+        let c = Control::Slider { id: "n".into(), label: "N".into(), min: 1.0, max: 8.0, step: 1.0, default: 4.0 };
+        assert_eq!(c.coerce(&ParamValue::Number(4.5)), Ok(ParamValue::Number(4.5)));
+        assert_eq!(step_param_value(&json!({ "active": { "params": {}, "controls": [c] } }), "n", 0.5), Ok(4.5));
+    }
+
+    #[test]
+    // Each unusable target names its own reason; reversed limits must not panic.
     fn step_param_rejects_unknown_and_non_numeric() {
         assert!(step("nope", 1.0).unwrap_err().contains("unknown control 'nope'"));
+        assert!(step("bad", 0.1).unwrap_err().contains("invalid limits"));
         for id in ["glow", "tint", "mode"] {
             assert!(step(id, 1.0).unwrap_err().contains("not a number"), "{id}");
         }
@@ -910,8 +923,7 @@ mod tests {
         for bad in ["NaN", "inf", "-inf", "1e999", "x", ""] {
             assert!(run(&words(&["step-param", "speed", bad])).unwrap_err().starts_with("delta must be"), "{bad}");
         }
-        assert_eq!(super::step_param_args(&words(&["speed", "-5"])), Ok(("speed", -5.0)));
-        assert_eq!(super::step_param_args(&words(&["speed", "+0.1"])), Ok(("speed", 0.1)));
+        assert_eq!(["-5", "+0.1"].map(|d| super::step_param_args(&words(&["speed", d])).unwrap().1), [-5.0, 0.1]);
     }
 
     /// Runs the parser on a single argument with the given current brightness.
