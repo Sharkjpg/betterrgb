@@ -19,6 +19,7 @@ PRESET TOOLS (no daemon needed):
   new-preset <id> [--dir <dir>]      Create <id>.lua from the template
   preview <file.lua> [--seconds s] [--cols n] [--rows n] [--set key=value]...
                                      Animate a preset in the terminal (24-bit color)
+  completions fish|bash              Print a tab completion script
 
 DAEMON CLIENT:
   status [--json]                    Daemon, backend and active preset
@@ -39,6 +40,67 @@ DAEMON CLIENT:
   start-openrgb                      Start the OpenRGB SDK server now (when it is not running)
   shutdown                           Stop the daemon
 ";
+
+// Every word `run` accepts as a command; both completion scripts are filled from this one list.
+const COMMANDS: &str = "validate-preset validate new-preset preview completions status devices presets set-preset \
+random-preset set-param pause resume brightness device identify resync start-openrgb shutdown help -h --help -V --version";
+
+// Fish script. @COMMANDS@ is replaced with the list above.
+const FISH: &str = r#"# betterrgb-cli Tab completion for fish: command names, preset ids and fixed options.
+# True after exactly two finished words (-opc): the program and one of the given commands.
+function __betterrgb_cli_at
+    set -l words (commandline -opc)
+    test (count $words) -eq 2; and contains -- $words[2] $argv
+end
+# Commands go in the first position only; -f keeps file names out.
+complete -c betterrgb-cli -n 'test (count (commandline -opc)) -eq 1' -f -a '@COMMANDS@'
+# set-preset takes no files; ids are asked from the daemon at Tab time, and errors are discarded.
+complete -c betterrgb-cli -n '__fish_seen_subcommand_from set-preset' -f
+complete -c betterrgb-cli -n '__betterrgb_cli_at set-preset' -a '(betterrgb-cli presets --ids 2>/dev/null)'
+complete -c betterrgb-cli -n '__betterrgb_cli_at status devices presets' -f -a '--json'
+complete -c betterrgb-cli -n '__betterrgb_cli_at completions' -f -a 'fish bash'
+"#;
+
+// Bash script. @COMMANDS@ is replaced with the list above.
+const BASH: &str = r#"# betterrgb-cli Tab completion for bash: command names, preset ids and fixed options.
+_betterrgb_cli() {
+    local cur="${COMP_WORDS[COMP_CWORD]}" words=""
+    COMPREPLY=()
+    # First position gets every command; later ones branch on the typed command, COMP_WORDS[1].
+    if ((COMP_CWORD == 1)); then
+        words="@COMMANDS@"
+    else
+        case "${COMP_WORDS[1]}" in
+            # Ids come from the daemon at Tab time; with no daemon the list is empty and errors are discarded.
+            set-preset) ((COMP_CWORD == 2)) && words="$(betterrgb-cli presets --ids 2>/dev/null)" ;;
+            status | devices | presets) ((COMP_CWORD == 2)) && words="--json" ;;
+            completions) ((COMP_CWORD == 2)) && words="fish bash" ;;
+            # Every other command keeps normal file completion.
+            *) compopt -o default ;;
+        esac
+    fi
+    # compgen keeps the words that start with what is typed; its output has one word per line.
+    COMPREPLY=($(compgen -W "$words" -- "$cur"))
+}
+complete -F _betterrgb_cli betterrgb-cli
+"#;
+
+// Picks the script for exactly one known shell name and fills in the command list.
+fn completion_script(args: &[String]) -> Result<String, String> {
+    let template = match args {
+        [shell] if shell == "fish" => FISH,
+        [shell] if shell == "bash" => BASH,
+        _ => return Err("usage: betterrgb-cli completions fish|bash".into()),
+    };
+    Ok(template.replace("@COMMANDS@", COMMANDS))
+}
+
+// Ids that `set-preset` can activate, for tab completion.
+fn preset_ids(presets: &Value) -> Vec<&str> {
+    let list = presets.as_array().into_iter().flatten();
+    // Failed presets cannot be activated. Invalid ids are dropped because `compgen -W` would expand shell syntax in them.
+    list.filter(|p| p["loaded"] != false).filter_map(|p| p["id"].as_str()).filter(|id| betterrgb_presets::is_valid_id(id)).collect()
+}
 
 fn main() {
     #[cfg(unix)]
@@ -78,6 +140,8 @@ fn run(args: &[String]) -> Result<i32, String> {
         "validate-preset" | "validate" => validate_cmd(rest),
         "new-preset" => new_preset(rest),
         "preview" => preview(rest),
+        // Prints the script and exits 0 without ever contacting the daemon; bad arguments return the usage error.
+        "completions" => completion_script(rest).map(|s| { print!("{s}"); 0 }),
         "status" => status_cmd(rest),
         "devices" => devices_cmd(rest),
         "presets" => presets_cmd(rest),
@@ -486,6 +550,11 @@ fn device_row(d: &Value) -> String {
 
 /// Fetches the preset list from the daemon and prints it as a table, or as JSON with `--json`.
 fn presets_cmd(args: &[String]) -> Result<i32, String> {
+    // Hidden mode for the completion scripts: one id per line, so they never parse the table.
+    if args.len() == 1 && args[0] == "--ids" {
+        preset_ids(&api("GET", "/api/presets", None)?).iter().for_each(|id| println!("{id}"));
+        return Ok(0);
+    }
     // Checked first, so a bad argument is reported even when the daemon is not running.
     let as_json = json_flag("presets", args)?;
     let v = api("GET", "/api/presets", None)?;
@@ -652,7 +721,8 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
 // Unit tests for argument parsing, output formatting and the random preset choice; they need no running daemon.
 #[cfg(test)]
 mod tests {
-    use super::{brightness_target, device_row, json_document, json_flag, preview, random_preset, run};
+    use super::{brightness_target, completion_script, device_row, json_document, json_flag, preset_ids, preview, random_preset, run};
+    use super::{COMMANDS, HELP};
     use serde_json::{json, Value};
 
     /// Runs the parser on a single argument with the given current brightness.
@@ -772,6 +842,44 @@ mod tests {
             let args: Vec<String> = std::iter::once("presets").chain(bad).map(String::from).collect();
             assert_eq!(run(&args), Err("usage: betterrgb-cli presets [--json]".to_string()));
         }
+    }
+
+    #[test]
+    // Each script must carry the whole shared list.
+    fn completions_scripts_list_every_command() {
+        for shell in ["fish", "bash"] {
+            let script = completion_script(&[shell.to_string()]).unwrap();
+            assert!(script.contains(COMMANDS) && !script.contains('@'), "{shell}");
+        }
+    }
+
+    #[test]
+    // A command added to HELP but not to the list would be missing from Tab completion.
+    fn completions_list_covers_help() {
+        // Command lines in HELP are indented by exactly two spaces; "a | b" names two commands.
+        for line in HELP.lines().filter(|l| l.starts_with("  ") && !l.starts_with("   ")) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let second = words.get(2).filter(|_| words.get(1) == Some(&"|"));
+            for name in std::iter::once(&words[0]).chain(second) {
+                assert!(COMMANDS.split_whitespace().any(|c| c == *name), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    // A missing shell, an unknown one and an extra word all give the usage error.
+    fn completions_rejects_bad_arguments() {
+        for bad in [&["completions"][..], &["completions", "zsh"], &["completions", "fish", "x"]] {
+            let args: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+            assert_eq!(run(&args), Err("usage: betterrgb-cli completions fish|bash".to_string()));
+        }
+    }
+
+    #[test]
+    // Failed presets and ids holding shell syntax must not reach the shell.
+    fn completions_ids_skip_unusable_presets() {
+        let v = json!([{ "id": "fire", "loaded": true }, { "id": "broken", "loaded": false }, { "id": "$(x)" }]);
+        assert_eq!(preset_ids(&v), ["fire"]);
     }
 
     const IDS: [&str; 5] = ["aurora", "fire", "plasma", "test-pattern", "wave"];
