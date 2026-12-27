@@ -906,6 +906,7 @@ mod tests {
         for bad in [&["step-param"][..], &["step-param", "speed"], &["step-param", "speed", "1", "2"]] {
             assert!(run(&words(bad)).unwrap_err().starts_with("usage: betterrgb-cli step-param"));
         }
+        // Rust parses the first four as f64 NaN or infinity (1e999 overflows), so a parse check alone would let them through.
         for bad in ["NaN", "inf", "-inf", "1e999", "x", ""] {
             assert!(run(&words(&["step-param", "speed", bad])).unwrap_err().starts_with("delta must be"), "{bad}");
         }
