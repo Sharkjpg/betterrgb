@@ -63,6 +63,14 @@ export default function Gallery({
   // older request's completion apart from the newest one.
   const pendingPush = useRef<{ preset: string; seq: number } | null>(null);
   const pushSeq = useRef(0);
+  // Daemon values fetched after an edit or a failed reset. Polls skipped meanwhile do not change the
+  // key above again, so this state is what triggers the catch-up. `params` is missing if the fetch failed.
+  const [resync, setResync] = useState<{ preset: string; params?: Params } | null>(null);
+  const fetchParams = (preset: string) =>
+    get<Status>("/api/status")
+      // Keep the values only if the same preset is still active on the daemon.
+      .then((s) => (s.active?.id === preset ? s.active.params : undefined))
+      .catch(() => undefined);
   useEffect(() => {
     if (sel?.id === activeId && status?.active) {
       // A poll taken mid-drag holds older values and would make the control jump back. The check is
@@ -71,6 +79,15 @@ export default function Gallery({
     } else if (sel?.params) setParams(sel.params);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sel?.id, activeId, status?.active?.revision, activeParamsKey]);
+  // Apply a resync only while its preset is both shown and active, and no newer edit is waiting.
+  useEffect(() => {
+    if (!resync || resync.preset !== activeId || sel?.id !== activeId || pendingPush.current?.preset === activeId) return;
+    // Fall back to the last polled values when the fresh fetch failed.
+    const values = resync.params ?? status?.active?.params;
+    if (values) setParams(values);
+    // Only a new resync result should run this; later polls are handled by the effect above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resync]);
 
   const categories = useMemo(() => ["All", ...Array.from(new Set(presets.map((p) => p.category ?? "Other"))).sort()], [presets]);
   const topTags = useMemo(() => {
@@ -126,18 +143,26 @@ export default function Gallery({
   }, [visibleKey]);
 
   // Debounced push of parameter edits, created once so successive edits share the same 50 ms timer.
+  // `preset` and `seq` identify the edit, so a reset or a newer edit can make this call obsolete.
   const pushParams = useMemo(
     () =>
-      debounce(
-        (p: Params, seq: number) =>
-          api("PATCH", "/api/active/params", p)
-            .catch(() => {})
-            // Success or failure, resume syncing from status, unless a newer edit is still waiting.
-            .finally(() => {
-              if (pendingPush.current?.seq === seq) pendingPush.current = null;
-            }),
-        50,
-      ),
+      debounce(async (p: Params, preset: string, seq: number) => {
+        // Reset to defaults cleared the pending edit while it was queued: sending it would undo the reset.
+        if (pendingPush.current?.seq !== seq) return;
+        // A failed PATCH needs no handling of its own: the resync below restores the daemon's values.
+        await api("PATCH", "/api/active/params", p).catch(() => {});
+        // A newer edit or a reset took over, and it does its own syncing.
+        if (pendingPush.current?.seq !== seq) return;
+        // Stay pending during the fetch so an older poll cannot move the control back meanwhile.
+        const params = await fetchParams(preset);
+        if (pendingPush.current?.seq !== seq) return;
+        // Release the guard, then publish the values to this view and refresh the app's status.
+        pendingPush.current = null;
+        setResync({ preset, params });
+        refreshStatus();
+      }, 50),
+    // fetchParams and refreshStatus keep no render state, so the first instances stay valid.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
@@ -161,7 +186,7 @@ export default function Gallery({
       // Mark the edit as pending before the debounce delay, so a poll arriving meanwhile is ignored.
       const seq = ++pushSeq.current;
       pendingPush.current = { preset: sel.id, seq };
-      pushParams({ [id]: v }, seq);
+      pushParams({ [id]: v }, sel.id, seq);
     }
   };
 
@@ -310,9 +335,17 @@ export default function Gallery({
                   onClick={async () => {
                     // The reply is the status after the reset. Apply it now: the preset file's
                     // revision does not change, and the polled status may not differ either.
-                    const next = await api<Status>("POST", "/api/active/reset");
-                    // An edit made before the reset is obsolete and must not block later syncs.
+                    // An edit made before the reset is obsolete. Clear it before the request, so a
+                    // still-queued push is dropped instead of being sent after the reset.
                     pendingPush.current = null;
+                    let next: Status;
+                    try {
+                      next = await api<Status>("POST", "/api/active/reset");
+                    } catch {
+                      // The reset failed and the queued edit is gone: show what the daemon really has.
+                      setResync({ preset: sel.id, params: await fetchParams(sel.id) });
+                      return;
+                    }
                     setParams(next.active?.params ?? {});
                     refreshStatus();
                     // Refresh the list so each preset's stored params show the defaults too.
