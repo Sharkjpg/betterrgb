@@ -56,11 +56,39 @@ export default function Gallery({
 
   const activeId = status?.active?.id ?? null;
   const sel = presets.find((p) => p.id === (selected ?? activeId)) ?? null;
+  // Each status poll builds a new params object, so depend on its serialized value: the effect below
+  // then runs only when a value really changed (reset, or an edit from another client).
+  const activeParamsKey = JSON.stringify(status?.active?.params);
+  // The newest local edit that the daemon has not answered yet (null when none). `seq` tells an
+  // older request's completion apart from the newest one.
+  const pendingPush = useRef<{ preset: string; seq: number } | null>(null);
+  const pushSeq = useRef(0);
+  // Daemon values fetched after an edit or a failed reset. Polls skipped meanwhile do not change the
+  // key above again, so this state is what triggers the catch-up. `params` is missing if the fetch failed.
+  const [resync, setResync] = useState<{ preset: string; params?: Params } | null>(null);
+  // Reads the daemon's current values for `preset`; resolves to undefined if it cannot.
+  const fetchParams = (preset: string) =>
+    get<Status>("/api/status")
+      // Keep the values only if the same preset is still active on the daemon.
+      .then((s) => (s.active?.id === preset ? s.active.params : undefined))
+      .catch(() => undefined);
   useEffect(() => {
-    if (sel?.id === activeId && status?.active) setParams(status.active.params);
-    else if (sel?.params) setParams(sel.params);
+    if (sel?.id === activeId && status?.active) {
+      // A poll taken mid-drag holds older values and would make the control jump back. The check is
+      // per preset, so an edit still in flight never blocks the sync after switching presets.
+      if (pendingPush.current?.preset !== activeId) setParams(status.active.params);
+    } else if (sel?.params) setParams(sel.params);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sel?.id, activeId, status?.active?.revision]);
+  }, [sel?.id, activeId, status?.active?.revision, activeParamsKey]);
+  // Apply a resync only while its preset is both shown and active, and no newer edit is waiting.
+  useEffect(() => {
+    if (!resync || resync.preset !== activeId || sel?.id !== activeId || pendingPush.current?.preset === activeId) return;
+    // Fall back to the last polled values when the fresh fetch failed.
+    const values = resync.params ?? status?.active?.params;
+    if (values) setParams(values);
+    // Only a new resync result should run this; later polls are handled by the effect above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resync]);
 
   const categories = useMemo(() => ["All", ...Array.from(new Set(presets.map((p) => p.category ?? "Other"))).sort()], [presets]);
   const topTags = useMemo(() => {
@@ -94,12 +122,13 @@ export default function Gallery({
         if (!document.hidden) {
           try {
             const t = (started - t0) / 1000;
-            const r = await get<{ w: number; h: number; frames: Record<string, string> }>(
+            const r = await get<{ w: number; h: number; frames: Record<string, string | null> }>(
               `/api/previews?w=${PW}&h=${PH}&t=${t.toFixed(3)}&ids=${encodeURIComponent(visibleKey)}`,
             );
             for (const [id, b64] of Object.entries(r.frames)) {
               const c = canvases.current.get(id);
-              if (c) paintRgb(c, b64ToBytes(b64), r.w, r.h);
+              // The daemon sends null for a preset that fails to render: keep the card's last picture.
+              if (c && b64) paintRgb(c, b64ToBytes(b64), r.w, r.h);
             }
           } catch {
             /* daemon restarting */
@@ -114,8 +143,27 @@ export default function Gallery({
     };
   }, [visibleKey]);
 
+  // Debounced push of parameter edits, created once so successive edits share the same 50 ms timer.
+  // `preset` and `seq` identify the edit, so a reset or a newer edit can make this call obsolete.
   const pushParams = useMemo(
-    () => debounce((p: Params) => api("PATCH", "/api/active/params", p).catch(() => {}), 50),
+    () =>
+      debounce(async (p: Params, preset: string, seq: number) => {
+        // Reset to defaults cleared the pending edit while it was queued: sending it would undo the reset.
+        if (pendingPush.current?.seq !== seq) return;
+        // A failed PATCH needs no handling of its own: the resync below restores the daemon's values.
+        await api("PATCH", "/api/active/params", p).catch(() => {});
+        // A newer edit or a reset took over, and it does its own syncing.
+        if (pendingPush.current?.seq !== seq) return;
+        // Stay pending during the fetch so an older poll cannot move the control back meanwhile.
+        const params = await fetchParams(preset);
+        if (pendingPush.current?.seq !== seq) return;
+        // Release the guard, then publish the values to this view and refresh the app's status.
+        pendingPush.current = null;
+        setResync({ preset, params });
+        refreshStatus();
+      }, 50),
+    // fetchParams and refreshStatus keep no render state, so the first instances stay valid.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
@@ -134,7 +182,13 @@ export default function Gallery({
   const onParam = (id: string, v: ParamValue) => {
     const next = { ...params, [id]: v };
     setParams(next);
-    if (sel && sel.id === activeId) pushParams({ [id]: v });
+    // Only the active preset is pushed to the daemon.
+    if (sel && sel.id === activeId) {
+      // Mark the edit as pending before the debounce delay, so a poll arriving meanwhile is ignored.
+      const seq = ++pushSeq.current;
+      pendingPush.current = { preset: sel.id, seq };
+      pushParams({ [id]: v }, sel.id, seq);
+    }
   };
 
   return (
@@ -280,8 +334,24 @@ export default function Gallery({
               {sel.id === activeId && sel.controls.length > 0 && (
                 <Btn
                   onClick={async () => {
-                    await api("POST", "/api/active/reset");
+                    // The reply is the status after the reset. Apply it now: the preset file's
+                    // revision does not change, and the polled status may not differ either.
+                    // An edit made before the reset is obsolete. Clear it before the request, so a
+                    // still-queued push is dropped instead of being sent after the reset.
+                    pendingPush.current = null;
+                    let next: Status;
+                    try {
+                      next = await api<Status>("POST", "/api/active/reset");
+                      // A rejected reset request lands here; resync the controls and skip the success updates.
+                    } catch {
+                      // The reset failed and the queued edit is gone: show what the daemon really has.
+                      setResync({ preset: sel.id, params: await fetchParams(sel.id) });
+                      return;
+                    }
+                    setParams(next.active?.params ?? {});
                     refreshStatus();
+                    // Refresh the list so each preset's stored params show the defaults too.
+                    load();
                   }}
                 >
                   <Icon name="reset" className="h-4 w-4" /> Reset to defaults
