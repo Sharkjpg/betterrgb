@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `betterrgb-cli devices --json` prints the device list as JSON for scripts. `status` and
+  `devices` now reject any argument other than `--json`.
 - New static Gradient preset blends two colors at an adjustable angle and softness.
 - New Candle preset with a calm, warm flicker for evening lighting.
 - `betterrgb-cli brightness` can now show the current level (no value) or step it (`+10` / `-10`),

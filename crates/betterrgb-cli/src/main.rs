@@ -21,7 +21,8 @@ PRESET TOOLS (no daemon needed):
 
 DAEMON CLIENT:
   status [--json]                    Daemon, backend and active preset
-  devices                            Devices with LED counts, bus, FPS cap, brightness
+  devices [--json]                   Devices with LED counts, bus, FPS cap, brightness
+                                     (--json prints the daemon's response for scripts)
   presets                            Installed presets
   set-preset <id> [key=value]...     Activate a preset (optionally with parameters)
   random-preset                      Switch to a random other preset (for a hotkey)
@@ -78,7 +79,7 @@ fn run(args: &[String]) -> Result<i32, String> {
         "new-preset" => new_preset(rest),
         "preview" => preview(rest),
         "status" => status_cmd(rest),
-        "devices" => devices_cmd(),
+        "devices" => devices_cmd(rest),
         "presets" => presets_cmd(),
         "set-preset" => {
             let id = rest.first().ok_or("set-preset needs a preset id")?;
@@ -416,9 +417,49 @@ fn brightness_cmd(args: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-/// Fetches the device list from the daemon and prints it as a table.
-fn devices_cmd() -> Result<i32, String> {
+/// Reads the arguments of `status` and `devices`: `true` for `--json`, an error for anything else.
+fn json_flag(cmd: &str, args: &[String]) -> Result<bool, String> {
+    // A typo such as `--jsn` must fail, or a script would be handed the human-readable text.
+    if args.iter().any(|a| a != "--json") {
+        return Err(format!("usage: betterrgb-cli {cmd} [--json]"));
+    }
+    // Only `--json` can be left, so any argument at all means JSON mode.
+    Ok(!args.is_empty())
+}
+
+/// Removes credential fields at any depth, so script output and status bar logs never hold them.
+fn strip_secrets(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            // Token removal: the daemon sends none today; this guards against a later response field.
+            map.retain(|k, _| !["token", "authorization", "x-betterrgb-token"].iter().any(|s| k.eq_ignore_ascii_case(s)));
+            // The fields that stay can still hold nested objects.
+            map.values_mut().for_each(strip_secrets);
+        }
+        // Device lists are arrays, so each entry needs the same check.
+        Value::Array(items) => items.iter_mut().for_each(strip_secrets),
+        // Strings, numbers, booleans and null have no field names to check.
+        _ => {}
+    }
+}
+
+/// Formats a daemon response as the one JSON document that `--json` prints, keeping field names.
+fn json_document(mut v: Value) -> String {
+    strip_secrets(&mut v);
+    // `Value` displays as JSON, and `{:#}` selects the indented form.
+    format!("{v:#}")
+}
+
+/// Fetches the device list from the daemon and prints it as a table, or as JSON with `--json`.
+fn devices_cmd(args: &[String]) -> Result<i32, String> {
+    // Checked first, so a bad argument is reported even when the daemon is not running.
+    let as_json = json_flag("devices", args)?;
     let v = api("GET", "/api/devices", None)?;
+    // JSON mode returns before the table header, so stdout holds only the document.
+    if as_json {
+        println!("{}", json_document(v));
+        return Ok(0);
+    }
     println!("{:<34} {:>5}  {:<10} {:>6} {:>5} {:>4}  {}", "KEY", "LEDS", "BUS", "FPS", "BRT", "ON", "NAME");
     // One table line per device, in the order the daemon reports them.
     for d in v.as_array().cloned().unwrap_or_default() {
@@ -572,9 +613,13 @@ fn percent_encode(s: &str) -> String {
 }
 
 fn status_cmd(rest: &[String]) -> Result<i32, String> {
+    // Checked first, so a bad argument is reported even when the daemon is not running.
+    let as_json = json_flag("status", rest)?;
     let s = api("GET", "/api/status", None)?;
-    if rest.iter().any(|a| a == "--json") {
-        return daemon_print(s);
+    // JSON mode returns before any of the readable lines below.
+    if as_json {
+        println!("{}", json_document(s));
+        return Ok(0);
     }
     let st = &s["backend"]["status"];
     println!("BetterRGB daemon {}, up {} s", s["version"].as_str().unwrap_or("?"), s["uptime"]);
@@ -595,11 +640,11 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
     Ok(0)
 }
 
-// Unit tests for argument parsing, table rows and the random preset choice; they need no running daemon.
+// Unit tests for argument parsing, output formatting and the random preset choice; they need no running daemon.
 #[cfg(test)]
 mod tests {
-    use super::{brightness_target, device_row, preview, random_preset};
-    use serde_json::json;
+    use super::{brightness_target, device_row, json_document, json_flag, preview, random_preset, run};
+    use serde_json::{json, Value};
 
     /// Runs the parser on a single argument with the given current brightness.
     fn one(arg: &str, current: u8) -> Result<Option<u8>, String> {
@@ -653,6 +698,46 @@ mod tests {
     fn preview_rejects_unknown_option() {
         let args = ["--second".to_string(), "3".to_string(), "x.lua".to_string()];
         assert_eq!(preview(&args), Err("unknown option --second".to_string()));
+    }
+
+    #[test]
+    // Without arguments the readable output stays selected.
+    fn json_output_flag_absent() {
+        assert_eq!(json_flag("status", &[]), Ok(false));
+    }
+
+    #[test]
+    // The flag alone selects JSON mode.
+    fn json_output_flag_present() {
+        assert_eq!(json_flag("devices", &["--json".into()]), Ok(true));
+    }
+
+    #[test]
+    // Both commands must stop with the usage message, which also shows they check before the daemon call.
+    fn json_output_rejects_unknown_argument() {
+        for cmd in ["status", "devices"] {
+            // A typo alone, and a stray word after the valid flag.
+            for bad in [vec!["--jsn"], vec!["--json", "extra"]] {
+                let args: Vec<String> = std::iter::once(cmd).chain(bad).map(String::from).collect();
+                assert_eq!(run(&args), Err(format!("usage: betterrgb-cli {cmd} [--json]")));
+            }
+        }
+    }
+
+    #[test]
+    // The printed text must parse back to the daemon's values under the same field names.
+    fn json_output_parses_as_json() {
+        let v = json!([{ "key": "k", "led_count": 8, "stats": { "fps": 29.5 }, "fps_cap": null }]);
+        assert_eq!(serde_json::from_str::<Value>(&json_document(v.clone())).unwrap(), v);
+    }
+
+    #[test]
+    // Credential fields go at every depth and in any letter case, while their neighbours stay.
+    fn json_output_removes_token_field() {
+        let v = json!({ "token": "a", "Authorization": "b", "leds": 8,
+            "list": [{ "X-BetterRGB-Token": "c", "key": "k" }] });
+        let out: Value = serde_json::from_str(&json_document(v)).unwrap();
+        assert_eq!(out, json!({ "leds": 8, "list": [{ "key": "k" }] }));
     }
 
     const IDS: [&str; 5] = ["aurora", "fire", "plasma", "test-pattern", "wave"];

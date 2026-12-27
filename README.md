@@ -83,6 +83,8 @@ betterrgb-cli validate-preset presets/fire.lua    # schema + runtime checks + 50
 betterrgb-cli validate-preset --all presets
 betterrgb-cli preview presets/aurora.lua           # animated preview in the terminal
 betterrgb-cli status | devices | presets
+betterrgb-cli status --json                        # daemon status as JSON, for status bars
+betterrgb-cli devices --json                       # device list as JSON, for scripts
 betterrgb-cli set-preset plasma speed=1.5
 betterrgb-cli random-preset                        # switch to a random other preset, for a hotkey
 betterrgb-cli device mock:gpu-bar --fps 10 --brightness 60
