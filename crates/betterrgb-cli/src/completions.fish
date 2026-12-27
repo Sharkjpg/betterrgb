@@ -9,5 +9,14 @@ complete -c betterrgb-cli -n 'test (count (commandline -opc)) -eq 1' -f -a '@COM
 # set-preset takes no files; ids are asked from the daemon at Tab time, and errors are discarded.
 complete -c betterrgb-cli -n '__fish_seen_subcommand_from set-preset' -f
 complete -c betterrgb-cli -n '__betterrgb_cli_at set-preset' -a '(betterrgb-cli presets --ids 2>/dev/null)'
+# True while a `set-param` argument is still a name: once the typed token has `=`, it is a value.
+function __betterrgb_cli_naming_param
+    set -l words (commandline -opc)
+    set -l token (commandline -ct)
+    test "$words[2]" = set-param; and not string match -q -- '*=*' "$token"
+end
+# set-param takes no files; names come from the daemon at Tab time and end in `=`, as `key=value` needs.
+complete -c betterrgb-cli -n '__fish_seen_subcommand_from set-param' -f
+complete -c betterrgb-cli -n '__betterrgb_cli_naming_param' -a '(betterrgb-cli params --ids 2>/dev/null | string replace -r \'$\' =)'
 complete -c betterrgb-cli -n '__betterrgb_cli_at status devices presets params' -f -a '--json'
 complete -c betterrgb-cli -n '__betterrgb_cli_at completions' -f -a 'fish bash'

@@ -569,6 +569,13 @@ fn param_rows(status: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// Control names that `set-param` can complete, taken from an `/api/status` response.
+fn param_ids(status: &Value) -> Vec<String> {
+    // Only ASCII letters, digits, `_` and `-` pass: `compgen -W` would expand shell syntax in anything else.
+    let safe = |k: &&str| !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    param_rows(status).iter().filter_map(|r| r["key"].as_str()).filter(safe).map(String::from).collect()
+}
+
 /// Formats the text that `params` prints: a JSON array, or one line per control.
 fn params_output(status: &Value, as_json: bool) -> String {
     let rows = param_rows(status);
@@ -603,6 +610,11 @@ fn params_output(status: &Value, as_json: bool) -> String {
 
 /// Runs `params`: reads the daemon status and prints the active preset's controls.
 fn params_cmd(args: &[String]) -> Result<i32, String> {
+    // Hidden mode for the completion scripts, like `presets --ids`: one name per line, nothing when there are none.
+    if args.len() == 1 && args[0] == "--ids" {
+        param_ids(&api("GET", "/api/status", None)?).iter().for_each(|id| println!("{id}"));
+        return Ok(0);
+    }
     // Checked first, so a bad argument is reported even when the daemon is not running.
     let as_json = json_flag("params", args)?;
     println!("{}", params_output(&api("GET", "/api/status", None)?, as_json));
@@ -752,7 +764,7 @@ fn status_cmd(rest: &[String]) -> Result<i32, String> {
 // Unit tests for argument parsing, output formatting and the random preset choice; they need no running daemon.
 #[cfg(test)]
 mod tests {
-    use super::{brightness_target, completion_script, device_row, json_document, json_flag, params_output, preset_ids, preview, random_preset, run};
+    use super::{brightness_target, completion_script, device_row, json_document, json_flag, param_ids, params_output, preset_ids, preview, random_preset, run};
     use super::{COMMANDS, HELP};
     use serde_json::{json, Value};
 
@@ -903,6 +915,23 @@ mod tests {
         for bad in [&["completions"][..], &["completions", "zsh"], &["completions", "fish", "x"]] {
             let args: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
             assert_eq!(run(&args), Err("usage: betterrgb-cli completions fish|bash".to_string()));
+        }
+    }
+
+    #[test]
+    // Names holding shell syntax or spaces must not reach the shell; no preset gives no names.
+    fn completions_param_ids_skip_unsafe_names() {
+        let s = json!({ "active": { "controls": [{ "id": "Speed_2-x" }, { "id": "$(x)" }, { "id": "a b" }, { "id": "" }] } });
+        assert_eq!(param_ids(&s), ["Speed_2-x"]);
+        assert!(param_ids(&json!({ "active": null })).is_empty());
+    }
+
+    #[test]
+    // Both scripts must handle `set-param` and ask `params` for the names.
+    fn completions_scripts_complete_set_param() {
+        for shell in ["fish", "bash"] {
+            let script = completion_script(&[shell.to_string()]).unwrap();
+            assert!(script.contains("set-param") && script.contains("betterrgb-cli params --ids 2>/dev/null"), "{shell}");
         }
     }
 

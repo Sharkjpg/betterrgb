@@ -12,6 +12,18 @@ _betterrgb_cli() {
         case "${COMP_WORDS[1]}" in
             # Ids come from the daemon at Tab time; with no daemon the list is empty and errors are discarded.
             set-preset) ((COMP_CWORD == 2)) && words="$(betterrgb-cli presets --ids 2>/dev/null)" ;;
+            # Any argument may be a name, except a value. Bash splits `key=value` at `=`, so a value
+            # position is a current or previous word of `=`; nothing is offered there.
+            set-param)
+                if [[ $cur != *=* && ${COMP_WORDS[COMP_CWORD - 1]} != "=" ]]; then
+                    words="$(betterrgb-cli params --ids 2>/dev/null)"
+                    # `set-param` takes `key=value`, so each name ends in `=` with no space after it.
+                    if [[ -n $words ]]; then
+                        words="${words//$'\n'/=$'\n'}="
+                        compopt -o nospace
+                    fi
+                fi
+                ;;
             status | devices | presets | params) ((COMP_CWORD == 2)) && words="--json" ;;
             completions) ((COMP_CWORD == 2)) && words="fish bash" ;;
             # Every other command keeps normal file completion.
