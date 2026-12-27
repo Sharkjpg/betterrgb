@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `betterrgb-cli reset-params` restores the active preset's default parameters.
 - Fish and bash Tab completion now offers the active preset's control names after `set-param`.
 - `betterrgb-cli params` lists the active preset's controls, values and ranges (`--json` for scripts).
 - New Static Rainbow preset spreads the full color wheel across the setup without animating.
