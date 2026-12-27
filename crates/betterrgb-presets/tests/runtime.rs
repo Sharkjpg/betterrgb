@@ -646,3 +646,28 @@ fn static_rainbow_follows_the_angle_and_is_static() {
         assert_eq!(across, static_rainbow_frame(0.0, t), "frame changed at {t} s");
     }
 }
+
+#[test]
+/// Bands alternate outward from the chosen center, the first color in the middle, at every time.
+fn rings_alternate_from_the_center_and_are_static() {
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "rings").expect("rings is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("rings", src).unwrap();
+    // The daemon treats a preset with an `update` hook as animated.
+    assert!(!m.has_update(), "an update hook would keep the daemon rendering");
+    // Red and blue make the band of each LED readable. Four bands around the default center.
+    let mut params = ParamMap::new();
+    params.insert("color_1".into(), ParamValue::Color(Rgb::new(255, 0, 0)));
+    params.insert("color_2".into(), ParamValue::Color(Rgb::new(0, 0, 255)));
+    let mut inst = rt.instantiate(&m, &params).unwrap();
+    // Middle of bands 0 to 3 to the right of the center, then the farthest corner (last band).
+    inst.set_positions(&rt, &[(0.5, 0.5), (0.76, 0.5), (0.95, 0.5), (0.0, 0.0), (1.0, 1.0)]).unwrap();
+    // 7.31 and 1234.567 s are the offsets the daemon probes to classify a preset as static.
+    for t in [0.0, 7.31, 1234.567] {
+        inst.render_range(&rt, t, 0, 5).unwrap();
+        let mut out = Vec::new();
+        inst.read_rgb(&mut out);
+        let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+        assert_eq!(out, [red, blue, red, blue, blue].concat(), "wrong bands at {t} s");
+    }
+}
