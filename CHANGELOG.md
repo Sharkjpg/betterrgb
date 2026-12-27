@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New static Corners preset blends four corner colors across the whole setup.
 - `betterrgb-cli devices --json` prints the device list as JSON for scripts. `status` and
   `devices` now reject any argument other than `--json`.
 - New static Gradient preset blends two colors at an adjustable angle and softness.

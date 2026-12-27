@@ -534,3 +534,42 @@ fn border_is_static() {
         assert_eq!(first, border_frame(0.1, t), "frame changed at {t} s");
     }
 }
+
+/// Renders the built-in Corners preset at time `t` with red, green, blue and white corners, returning
+/// RGB bytes for the four corners, the center and two points beyond opposite corners.
+fn corners_frame(t: f64) -> Vec<u8> {
+    let src = BUILTIN_PRESETS.iter().find(|(id, _)| *id == "corners").expect("corners is built in").1;
+    let rt = PresetRuntime::new().unwrap();
+    let m = rt.load_module("corners", src).unwrap();
+    // The daemon treats a preset with an `update` hook as animated.
+    assert!(!m.has_update(), "an update hook would keep the daemon rendering");
+    // A distinct known color per control shows which corner each one reaches.
+    let mut params = ParamMap::new();
+    params.insert("color_top_left".into(), ParamValue::Color(Rgb::new(255, 0, 0)));
+    params.insert("color_top_right".into(), ParamValue::Color(Rgb::new(0, 255, 0)));
+    params.insert("color_bottom_left".into(), ParamValue::Color(Rgb::new(0, 0, 255)));
+    params.insert("color_bottom_right".into(), ParamValue::Color(Rgb::new(255, 255, 255)));
+    let mut inst = rt.instantiate(&m, &params).unwrap();
+    // Top left, top right, bottom left, bottom right, center, then two LEDs outside the canvas.
+    let points = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5), (-0.5, -0.5), (1.5, 1.5)];
+    inst.set_positions(&rt, &points).unwrap();
+    inst.render_range(&rt, t, 0, points.len()).unwrap();
+    let mut out = Vec::new();
+    inst.read_rgb(&mut out);
+    out
+}
+
+#[test]
+/// Each corner shows its own color, the center averages all four, outside points clamp and time changes nothing.
+fn corners_is_static_and_blends_the_four_colors() {
+    let first = corners_frame(0.0);
+    assert_eq!(&first[0..12], &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]);
+    // Every channel is full in two of the four colors, so the average is 127.5; either rounding passes.
+    assert!(first[12..15].iter().all(|v| (127..=128).contains(v)), "center {:?}", &first[12..15]);
+    // Past an edge the color stays that of the nearest corner.
+    assert_eq!(&first[15..21], &[255, 0, 0, 255, 255, 255]);
+    // 7.31 and 1234.567 s are the offsets the daemon probes to classify a preset as static.
+    for t in [7.31, 1234.567] {
+        assert_eq!(first, corners_frame(t), "frame changed at {t} s");
+    }
+}
