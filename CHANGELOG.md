@@ -25,6 +25,7 @@
 - New static Spotlight preset: a soft-edged circle of one color on a background color, with
   center and radius controls.
 - New static Split preset with two colors and an adjustable horizontal or vertical divider.
+- `betterrgb-cli completions fish|bash` prints a tab completion script, including preset ids.
 
 ## 0.2.2
 
