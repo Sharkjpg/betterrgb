@@ -462,6 +462,8 @@ function metaNameEdit(src: string, name: string): { from: number; to: number; in
   const metaRe = /\bmeta\s*=\s*\{/y;
   const longOpen = /(?:--)?\[(=*)\[/y;
   const nameRe = /name\s*=\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/y;
+  // A word boundary keeps identifier suffixes like v1 out of numeric matches.
+  const nonMemberDots = /\b(?:0[xX][\da-fA-F]+|\d+)\.|\.{2,3}/y;
   let afterDot = false;
   let start = -1;
   let depth = 0;
@@ -492,6 +494,14 @@ function metaNameEdit(src: string, name: string): { from: number; to: number; in
       // Lua allows whitespace and comments between a dot and its field name.
       if (/\s/.test(c)) continue;
       const isMember = afterDot;
+      // Consume numeric dots, concatenation and varargs before tracking member access.
+      nonMemberDots.lastIndex = i;
+      if (nonMemberDots.test(src)) {
+        afterDot = false;
+        i = nonMemberDots.lastIndex - 1;
+        continue;
+      }
+      // Skip the field name's first character after a single dot.
       afterDot = c === ".";
       if (isMember) continue;
       // Only a standalone meta assignment can start the preset table.
