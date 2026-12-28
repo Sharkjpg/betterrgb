@@ -397,12 +397,14 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
       <div className="flex w-[360px] shrink-0 flex-col gap-3 overflow-y-auto">
         <Panel className="p-3">
           <canvas ref={canvas} width={PW} height={PH} className="aspect-video w-full rounded-xl bg-black [image-rendering:pixelated]" />
-          {/* Keep connection status separate from preset diagnostics. */}
-          {disconnected && (
-            <p role="status" className="mt-2 text-xs text-amber-200">
-              Live preview connection problem. Retrying requests to the daemon…
-            </p>
-          )}
+          {
+            // Show connection retries separately from preset diagnostics.
+            disconnected && (
+              <p role="status" className="mt-2 text-xs text-amber-200">
+                Live preview connection problem. Retrying requests to the daemon…
+              </p>
+            )
+          }
           <div className="mt-2 flex justify-between text-xs text-slate-400">
             <span>{compile?.ok ? compile.meta.name : "Not compiled"}</span>
             <span className="font-mono">
