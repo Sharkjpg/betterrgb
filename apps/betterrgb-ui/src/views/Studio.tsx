@@ -458,22 +458,48 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
 /** The edit that sets meta.name in a preset source, or null if there is no meta table. */
 function metaNameEdit(src: string, name: string): { from: number; to: number; insert: string } | null {
   const lit = `"${name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
-  const meta = /\bmeta\s*=\s*\{/.exec(src);
-  if (!meta) return null;
-  const start = meta.index + meta[0].length;
-  // Walk the meta table (skipping strings and comments) looking for its top-level `name = "..."`.
+  // Match assignments only at the scanner's current position.
+  const metaRe = /\bmeta\s*=\s*\{/y;
+  const longOpen = /(?:--)?\[(=*)\[/y;
   const nameRe = /name\s*=\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/y;
-  let depth = 1;
-  for (let i = start; i < src.length && depth > 0; i++) {
+  let start = -1;
+  let depth = 0;
+  // Skip Lua comments and strings both before and inside the first meta table.
+  for (let i = 0; i < src.length; i++) {
     const c = src[i];
+    // Long strings and block comments close with the same number of equals signs.
+    longOpen.lastIndex = i;
+    const open = longOpen.exec(src);
+    if (open) {
+      const close = `]${open[1]}]`;
+      const end = src.indexOf(close, longOpen.lastIndex);
+      i = end < 0 ? src.length : end + close.length - 1;
+      continue;
+    }
+    // A plain comment ends at the next line break.
     if (c === "-" && src[i + 1] === "-") {
-      const nl = src.indexOf("\n", i);
-      i = nl < 0 ? src.length : nl;
-    } else if (c === '"' || c === "'") {
+      while (i < src.length && src[i] !== "\n" && src[i] !== "\r") i++;
+      continue;
+    }
+    // Escaped quotes do not end a string.
+    if (c === '"' || c === "'") {
       for (i++; i < src.length && src[i] !== c && src[i] !== "\n"; i++) if (src[i] === "\\") i++;
-    } else if (c === "{") depth++;
-    else if (c === "}") depth--;
+      continue;
+    }
+    // Ignore unrelated braces until the opening assignment.
+    if (start < 0) {
+      metaRe.lastIndex = i;
+      if (!metaRe.test(src)) continue;
+      start = metaRe.lastIndex;
+      i = start - 1;
+      depth = 1;
+      continue;
+    }
+    // Stop at the first table's closing brace, even when it has no name.
+    if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) break;
     else if (depth === 1 && c === "n" && !/[\w.]/.test(src[i - 1] ?? "")) {
+      // Replace only the quoted value of a top-level name.
       nameRe.lastIndex = i;
       const m = nameRe.exec(src);
       if (m) {
@@ -482,6 +508,8 @@ function metaNameEdit(src: string, name: string): { from: number; to: number; in
       }
     }
   }
+  // Insert a missing name only when a table was found.
+  if (start < 0) return null;
   return { from: start, to: start, insert: ` name = ${lit},` };
 }
 
