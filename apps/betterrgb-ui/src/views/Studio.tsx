@@ -462,6 +462,7 @@ function metaNameEdit(src: string, name: string): { from: number; to: number; in
   const metaRe = /\bmeta\s*=\s*\{/y;
   const longOpen = /(?:--)?\[(=*)\[/y;
   const nameRe = /name\s*=\s*("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')/y;
+  let afterDot = false;
   let start = -1;
   let depth = 0;
   // Skip Lua comments and strings both before and inside the first meta table.
@@ -488,6 +489,12 @@ function metaNameEdit(src: string, name: string): { from: number; to: number; in
     }
     // Ignore unrelated braces until the opening assignment.
     if (start < 0) {
+      // Lua allows whitespace and comments between a dot and its field name.
+      if (/\s/.test(c)) continue;
+      const isMember = afterDot;
+      afterDot = c === ".";
+      if (isMember) continue;
+      // Only a standalone meta assignment can start the preset table.
       metaRe.lastIndex = i;
       if (!metaRe.test(src)) continue;
       start = metaRe.lastIndex;
