@@ -1,0 +1,83 @@
+<!doctype html>
+<!-- Open /tests/Studio.html with npm run dev to exercise preview loss and recovery. -->
+<title>Studio preview test</title>
+<output>Running</output>
+<div id="root"></div>
+<script type="module">
+  // Render the real editor with a controlled daemon and preview timer.
+  import { act, createElement } from "react";
+  import { createRoot } from "react-dom/client";
+  import Studio from "../src/views/Studio";
+  const result = document.querySelector("output");
+  const root = createRoot(document.querySelector("#root"));
+  window.IS_REACT_ACT_ENVIRONMENT = true;
+  let tick, frame, requests = 0;
+  const interval = window.setInterval.bind(window);
+  // Drive the 50 ms preview explicitly while leaving editor timers alone.
+  window.setInterval = (callback, delay, ...args) => {
+    if (delay !== 50) return interval(callback, delay, ...args);
+    tick = callback;
+    return 0;
+  };
+  // Reject only frame requests when the simulated connection drops.
+  window.fetch = async (url) => {
+    const path = new URL(url, location.href).pathname;
+    if (path === "/api/presets") return Response.json([]);
+    if (path === "/api/authoring") return Response.json({ template: "" });
+    // Supply a compiled preset before starting the frame loop.
+    if (path === "/api/studio/compile") return Response.json({ ok: true, meta: { name: "Test" }, controls: [], params: {}, logs: [] });
+    if (path !== "/api/studio/frame") throw Error(path);
+    requests++;
+    if (!frame) throw TypeError("offline");
+    return Response.json(frame);
+  };
+  // Verify visible status and the pixel left on screen after each request.
+  async function check(count, warning, red) {
+    // Report compile diagnostics if startup timed out.
+    if (!tick) throw Error("Preview did not start: " + document.body.innerText);
+    await act(tick);
+    const status = document.querySelector('#root [role="status"]');
+    const pixel = document.querySelector("canvas").getContext("2d").getImageData(0, 0, 1, 1).data[0];
+    // Require actual requests and visible connection copy.
+    const visible = Boolean(status?.getClientRects().length && status.innerText.includes("connection problem"));
+    if (requests !== count || visible !== warning || pixel !== red) throw Error(`step ${count}: requests=${requests}, warning=${visible}, red=${pixel}`);
+  }
+  // Start with red, keep it through three failures, then recover with green.
+  try {
+    // Mount and flush the initial template and compile requests.
+    await act(async () => {
+      root.render(createElement(Studio, { initialId: null }));
+    });
+    // Wait for the browser to consume the template and compile response bodies.
+    for (let i = 0; !tick && i < 50; i++) {
+      // Flush state updates from asynchronous response parsing.
+      await act(async () => {
+        // Yield to the browser network task queue.
+        await new Promise(resolve => setTimeout(resolve, 20));
+      });
+    }
+    frame = { ok: true, w: 1, h: 1, frame: "/wAA", render_us: 5, per_led_ns: 5 };
+    await check(1, false, 255);
+    const green = { ...frame, frame: "AP8A" };
+    frame = null;
+    await check(2, false, 255);
+    await check(3, false, 255);
+    await check(4, true, 255);
+    frame = green;
+    await check(5, false, 0);
+    // A runtime error breaks a failure streak and keeps its own diagnostic.
+    frame = null;
+    await check(6, false, 0);
+    await check(7, false, 0);
+    frame = { ok: false, error: { kind: "runtime", message: "test error" } };
+    await check(8, false, 0);
+    frame = null;
+    await check(9, false, 0);
+    // Confirm the transient rejection left the runtime message intact.
+    if (!document.body.innerText.includes("runtime: test error")) throw Error("Missing runtime error");
+    result.value = "PASS";
+  // Surface assertion failures in the page.
+  } catch (error) {
+    result.value = "FAIL " + error;
+  }
+</script>

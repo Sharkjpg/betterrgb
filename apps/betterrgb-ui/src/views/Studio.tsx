@@ -37,6 +37,7 @@ type Compile =
 const PW = 96;
 const PH = 54;
 
+// Edit a preset and preview frames from the daemon.
 export default function Studio({ initialId, refreshStatus }: { initialId: string | null; refreshStatus: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
@@ -47,6 +48,7 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
   const [params, setParams] = useState<Params>({});
   const [perf, setPerf] = useState<{ us: number; ns: number } | null>(null);
   const [frameErr, setFrameErr] = useState<string | null>(null);
+  const [disconnected, setDisconnected] = useState(false);
   const [logs, setLogs] = useState<string[]>([]);
   const [report, setReport] = useState<ValidationReport | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
@@ -179,19 +181,29 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
 
   // Live preview loop (~20 fps) while a compiled module exists and the page is visible.
   useEffect(() => {
+    // A stopped preview has no pending connection retries.
+    setDisconnected(false);
     if (!compiledOk) return;
+    let failures = 0;
     let alive = true;
     let busy = false;
     // True from a recovery recompile until a frame answers with anything but "nothing compiled yet"; it allows one attempt per loss.
     let recompiled = false;
+    // Keep the last frame on screen while retrying a failed request.
     const tick = async () => {
       if (!alive || busy || document.hidden) return;
       busy = true;
+      // Only request failures count, even if decoding or painting later throws.
+      let awaitingFrame = true;
       try {
         const r = await api<
           { ok: true; w: number; h: number; frame: string; render_us: number; per_led_ns: number; logs: string[] } | { ok: false; error: PresetError; logs?: string[] }
         >("POST", "/api/studio/frame", { w: PW, h: PH, t: (performance.now() - previewStart.current) / 1000 });
+        // Even a structured runtime error confirms the daemon is reachable.
+        awaitingFrame = false;
         if (!alive) return;
+        if (failures >= 3) setDisconnected(false);
+        failures = 0;
         // Any other answer means the daemon holds a module again, so a later loss may be recompiled once more.
         if (r.ok || r.error.message !== "nothing compiled yet") recompiled = false;
         if (r.ok) {
@@ -211,8 +223,9 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
           setFrameErr(`${r.error.kind}: ${r.error.message}`);
         }
         if (r.logs?.length) setLogs((l) => [...l, ...(r.logs ?? [])].slice(-50));
+      // Ignore transient failures and late rejections from a stopped loop.
       } catch {
-        /* daemon briefly unavailable */
+        if (alive && awaitingFrame && ++failures === 3) setDisconnected(true);
       } finally {
         busy = false;
       }
@@ -384,6 +397,12 @@ export default function Studio({ initialId, refreshStatus }: { initialId: string
       <div className="flex w-[360px] shrink-0 flex-col gap-3 overflow-y-auto">
         <Panel className="p-3">
           <canvas ref={canvas} width={PW} height={PH} className="aspect-video w-full rounded-xl bg-black [image-rendering:pixelated]" />
+          {/* Keep connection status separate from preset diagnostics. */}
+          {disconnected && (
+            <p role="status" className="mt-2 text-xs text-amber-200">
+              Live preview connection problem. Retrying requests to the daemon…
+            </p>
+          )}
           <div className="mt-2 flex justify-between text-xs text-slate-400">
             <span>{compile?.ok ? compile.meta.name : "Not compiled"}</span>
             <span className="font-mono">
