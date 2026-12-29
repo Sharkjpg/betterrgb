@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import ts from "typescript";
 
+// Compile the view to CommonJS so that its imports can be replaced.
 const require = createRequire(import.meta.url);
 const source = readFileSync(new URL("./Devices.tsx", import.meta.url), "utf8");
 const { outputText } = ts.transpileModule(source, {
@@ -74,6 +75,7 @@ function mount() {
     const walk = (node) => {
       if (Array.isArray(node)) return node.forEach(walk);
       if (!node?.props) return;
+      // Record the warning, each keyed device panel and the setup panel.
       if (node.props.role === "status") seen.warning = node.props.children;
       if (node.type === "panel" && node.key !== null) seen.rows++;
       if (node.type === "panel" && node.props.className === "p-6 text-sm text-slate-300") seen.empty = true;

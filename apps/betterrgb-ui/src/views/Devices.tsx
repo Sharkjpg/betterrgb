@@ -53,15 +53,15 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
         if (request < answered.current) return;
         answered.current = request;
         setListState("ready");
+        // Keeps the local copy of a device that this answer may be out of date for.
+        const merge = (d: Device, prev: Device[]) => {
+          // Outdated means an edit is queued, in flight, or finished after this request began.
+          const edit = edits.current.get(d.key);
+          const stale = edit && (edit.queued || edit.inFlight > 0 || edit.settledAt > since);
+          return (stale && prev.find((p) => p.key === d.key)) || d;
+        };
         // Merge device by device, so an edit on one never holds back the others.
-        setDevices((prev) =>
-          next.map((d) => {
-            // Outdated means an edit is queued, in flight, or finished after this request began.
-            const edit = edits.current.get(d.key);
-            const stale = edit && (edit.queued || edit.inFlight > 0 || edit.settledAt > since);
-            return (stale && prev.find((p) => p.key === d.key)) || d;
-          }),
-        );
+        setDevices((prev) => next.map((d) => merge(d, prev)));
       })
       // Polling can outlive the render that started it, so use the latest state.
       .catch(() => {
