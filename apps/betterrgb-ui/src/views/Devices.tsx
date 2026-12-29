@@ -21,8 +21,10 @@ const KIND_ICON: Record<string, string> = {
 // The device fields this view edits; a null FPS cap means Auto.
 type DeviceEdit = { enabled?: boolean; brightness?: number; fps_cap?: number | null };
 
-// Lists the devices with their controls, next to the lighting backend settings.
+// Lists devices with their controls and warns when the list cannot refresh.
 export default function Devices({ status, refreshStatus }: { status: Status | null; refreshStatus: () => void }) {
+  // A successful empty list also counts as previously loaded data.
+  const [listState, setListState] = useState<"loading" | "ready" | "unavailable" | "stale">("loading");
   const [devices, setDevices] = useState<Device[]>([]);
   const [orgb, setOrgb] = useState({ host: "127.0.0.1", port: 6742, autostart: true, executable: "" });
   const [starting, setStarting] = useState(false);
@@ -35,22 +37,40 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
   // Per device: a brightness waiting to be sent, PATCHes in flight, the last finish and the debounced sender.
   const edits = useRef(new Map<string, { queued: boolean; inFlight: number; settledAt: number; push: (brightness: number) => void }>());
 
-  // Fetches the device list, keeping the local copy of any device that the answer may be out of date for.
+  // Numbers each list request and remembers the newest answered one, as polls can settle out of order.
+  const requested = useRef(0);
+  const answered = useRef(0);
+
+  // Refreshes the list without losing pending edits or clearing devices on failure.
   const load = () => {
+    // Snapshot completed edits before starting the request.
     const since = settled.current;
+    const request = ++requested.current;
     return get<Device[]>("/api/devices")
-      .then((next) =>
+      // Clear any warning when the daemon returns a list.
+      .then((next) => {
+        // A newer request has already answered, so this list is outdated.
+        if (request < answered.current) return;
+        answered.current = request;
+        setListState("ready");
+        // Keeps the local copy of a device that this answer may be out of date for.
+        const merge = (d: Device, prev: Device[]) => {
+          // Outdated means an edit is queued, in flight, or finished after this request began.
+          const edit = edits.current.get(d.key);
+          const stale = edit && (edit.queued || edit.inFlight > 0 || edit.settledAt > since);
+          return (stale && prev.find((p) => p.key === d.key)) || d;
+        };
         // Merge device by device, so an edit on one never holds back the others.
-        setDevices((prev) =>
-          next.map((d) => {
-            // Outdated means an edit is queued, in flight, or finished after this request began.
-            const edit = edits.current.get(d.key);
-            const stale = edit && (edit.queued || edit.inFlight > 0 || edit.settledAt > since);
-            return (stale && prev.find((p) => p.key === d.key)) || d;
-          }),
-        ),
-      )
-      .catch(() => {});
+        setDevices((prev) => next.map((d) => merge(d, prev)));
+      })
+      // Polling can outlive the render that started it, so use the latest state.
+      .catch(() => {
+        // A late failure must not mark a newer list as stale.
+        if (request < answered.current) return;
+        answered.current = request;
+        // Repeated failures keep the same warning until a refresh succeeds.
+        setListState((state) => (state === "ready" || state === "stale" ? "stale" : "unavailable"));
+      });
   };
   useEffect(() => {
     load();
@@ -250,7 +270,14 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
         </span>
       </div>
 
-      {devices.length === 0 && (
+      {
+        // A failed request shows a first-load or stale-list warning instead of suggesting setup changes.
+      }
+      {listState === "unavailable" || listState === "stale" ? (
+        <p role="status" className="px-1 text-sm text-amber-300">
+          {listState === "unavailable" ? "Couldn’t load devices. Retrying…" : devices.length === 0 ? "Couldn’t refresh devices. Retrying…" : "Couldn’t refresh devices. Showing the last known list."}
+        </p>
+      ) : devices.length === 0 && (
         <Panel className="p-6 text-sm text-slate-300">
           {backend === "openrgb" ? (
             <>
