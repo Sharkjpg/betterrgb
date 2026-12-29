@@ -37,13 +37,21 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
   // Per device: a brightness waiting to be sent, PATCHes in flight, the last finish and the debounced sender.
   const edits = useRef(new Map<string, { queued: boolean; inFlight: number; settledAt: number; push: (brightness: number) => void }>());
 
+  // Numbers each list request and remembers the newest answered one, as polls can settle out of order.
+  const requested = useRef(0);
+  const answered = useRef(0);
+
   // Refreshes the list without losing pending edits or clearing devices on failure.
   const load = () => {
     // Snapshot completed edits before starting the request.
     const since = settled.current;
+    const request = ++requested.current;
     return get<Device[]>("/api/devices")
       // Clear any warning when the daemon returns a list.
       .then((next) => {
+        // A newer request has already answered, so this list is outdated.
+        if (request < answered.current) return;
+        answered.current = request;
         setListState("ready");
         // Merge device by device, so an edit on one never holds back the others.
         setDevices((prev) =>
@@ -53,11 +61,13 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
             const stale = edit && (edit.queued || edit.inFlight > 0 || edit.settledAt > since);
             return (stale && prev.find((p) => p.key === d.key)) || d;
           }),
-        // The refreshed list keeps local edits that the response predates.
         );
       })
       // Polling can outlive the render that started it, so use the latest state.
       .catch(() => {
+        // A late failure must not mark a newer list as stale.
+        if (request < answered.current) return;
+        answered.current = request;
         // Repeated failures keep the same warning until a refresh succeeds.
         setListState((state) => (state === "ready" || state === "stale" ? "stale" : "unavailable"));
       });
@@ -265,7 +275,7 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
       }
       {listState === "unavailable" || listState === "stale" ? (
         <p role="status" className="px-1 text-sm text-amber-300">
-          {listState === "unavailable" ? "Couldn’t load devices. Retrying…" : "Couldn’t refresh devices. Showing the last known list."}
+          {listState === "unavailable" ? "Couldn’t load devices. Retrying…" : devices.length === 0 ? "Couldn’t refresh devices. Retrying…" : "Couldn’t refresh devices. Showing the last known list."}
         </p>
       ) : devices.length === 0 && (
         <Panel className="p-6 text-sm text-slate-300">
