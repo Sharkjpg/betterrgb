@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api, get, identify, type Device, type Status } from "../api";
+import { useEffect, useRef, useState } from "react";
+import { api, debounce, get, identify, type Device, type Status } from "../api";
 import { Btn, Panel, Switch } from "../components/ui";
 import { ZoneWiring } from "../components/ZoneWiring";
 
@@ -18,6 +18,10 @@ const KIND_ICON: Record<string, string> = {
   light: "✦",
 };
 
+// The device fields this view edits; a null FPS cap means Auto.
+type DeviceEdit = { enabled?: boolean; brightness?: number; fps_cap?: number | null };
+
+// Lists the devices with their controls, next to the lighting backend settings.
 export default function Devices({ status, refreshStatus }: { status: Status | null; refreshStatus: () => void }) {
   const [devices, setDevices] = useState<Device[]>([]);
   const [orgb, setOrgb] = useState({ host: "127.0.0.1", port: 6742, autostart: true, executable: "" });
@@ -26,7 +30,28 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
   const [resyncMsg, setResyncMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [openWiring, setOpenWiring] = useState<Record<string, boolean>>({});
 
-  const load = () => get<Device[]>("/api/devices").then(setDevices).catch(() => {});
+  // Counts finished PATCHes, so a device list can tell whether it was requested before one of them.
+  const settled = useRef(0);
+  // Per device: a brightness waiting to be sent, PATCHes in flight, the last finish and the debounced sender.
+  const edits = useRef(new Map<string, { queued: boolean; inFlight: number; settledAt: number; push: (brightness: number) => void }>());
+
+  // Fetches the device list, keeping the local copy of any device that the answer may be out of date for.
+  const load = () => {
+    const since = settled.current;
+    return get<Device[]>("/api/devices")
+      .then((next) =>
+        // Merge device by device, so an edit on one never holds back the others.
+        setDevices((prev) =>
+          next.map((d) => {
+            // Outdated means an edit is queued, in flight, or finished after this request began.
+            const edit = edits.current.get(d.key);
+            const stale = edit && (edit.queued || edit.inFlight > 0 || edit.settledAt > since);
+            return (stale && prev.find((p) => p.key === d.key)) || d;
+          }),
+        ),
+      )
+      .catch(() => {});
+  };
   useEffect(() => {
     load();
     const t = setInterval(load, 1000);
@@ -37,10 +62,49 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status?.config.openrgb.host, status?.config.openrgb.port, status?.config.openrgb.autostart, status?.config.openrgb.executable]);
 
-  const patch = async (key: string, body: object) => {
-    setDevices((ds) => ds.map((d) => (d.key === key ? { ...d, ...body } : d)));
+  // Returns a device's edit record, creating it on first use.
+  const editFor = (key: string) => {
+    let edit = edits.current.get(key);
+    // Each device has its own timer, so dragging one slider never cancels another's pending value.
+    if (!edit) {
+      // Sends the newest brightness once the slider has rested for 50 ms.
+      const push = debounce((brightness: number) => {
+        // Count the request as in flight before clearing the queued mark, so the guard has no gap.
+        void send(key, { brightness });
+        edits.current.get(key)!.queued = false;
+      }, 50);
+      edit = { queued: false, inFlight: 0, settledAt: 0, push };
+      edits.current.set(key, edit);
+    }
+    return edit;
+  };
+
+  // Sends one edit, then re-reads the daemon's values, which also undoes the local change if it failed.
+  const send = async (key: string, body: DeviceEdit) => {
+    const edit = editFor(key);
+    edit.inFlight++;
     await api("PATCH", `/api/devices/${encodeURIComponent(key)}`, body).catch(() => {});
+    // Mark the finish first, so this reload is new enough to replace the local copy.
+    edit.inFlight--;
+    edit.settledAt = ++settled.current;
     load();
+  };
+
+  // Shows an edit at once and sends it; brightness is debounced because a drag fires many changes.
+  const patch = (key: string, body: DeviceEdit) => {
+    // The daemon reports Auto as a flag next to the effective rate, so mirror both locally.
+    const { fps_cap, ...rest } = body;
+    // Both FPS fields to merge into the local device; none when the rate is not being edited.
+    const fps = (d: Device) => (fps_cap === undefined ? {} : { fps_auto: fps_cap === null, fps_cap: fps_cap ?? d.fps_default });
+    setDevices((ds) => ds.map((d) => (d.key === key ? { ...d, ...rest, ...fps(d) } : d)));
+    // Everything except brightness goes out immediately.
+    if (body.brightness === undefined) {
+      void send(key, body);
+      return;
+    }
+    const edit = editFor(key);
+    edit.queued = true;
+    edit.push(body.brightness);
   };
 
   const settings = async (body: object) => {
