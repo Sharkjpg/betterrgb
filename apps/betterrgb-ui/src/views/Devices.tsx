@@ -53,6 +53,7 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
             const stale = edit && (edit.queued || edit.inFlight > 0 || edit.settledAt > since);
             return (stale && prev.find((p) => p.key === d.key)) || d;
           }),
+        // The refreshed list keeps local edits that the response predates.
         );
       })
       // Polling can outlive the render that started it, so use the latest state.
@@ -259,7 +260,9 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
         </span>
       </div>
 
-      {/* Avoid suggesting setup changes when the list request itself failed. */}
+      {
+        // A failed request shows a first-load or stale-list warning instead of suggesting setup changes.
+      }
       {listState === "unavailable" || listState === "stale" ? (
         <p role="status" className="px-1 text-sm text-amber-300">
           {listState === "unavailable" ? "Couldn’t load devices. Retrying…" : "Couldn’t refresh devices. Showing the last known list."}
