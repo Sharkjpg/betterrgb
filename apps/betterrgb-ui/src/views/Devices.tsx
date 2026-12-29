@@ -72,10 +72,23 @@ export default function Devices({ status, refreshStatus }: { status: Status | nu
         setListState((state) => (state === "ready" || state === "stale" ? "stale" : "unavailable"));
       });
   };
+  // Loads on mount, then refreshes every second while the page is visible.
   useEffect(() => {
     load();
-    const t = setInterval(load, 1000);
-    return () => clearInterval(t);
+    // Skips the scheduled request while the window is hidden.
+    const t = setInterval(() => {
+      if (!document.hidden) load();
+    }, 1000);
+    // Refreshes at once on return, without waiting for the next tick.
+    const onVisibility = () => {
+      if (!document.hidden) load();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    // Stops both the timer and the listener on unmount.
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, []);
   useEffect(() => {
     if (status?.config.openrgb) setOrgb({ ...status.config.openrgb });
