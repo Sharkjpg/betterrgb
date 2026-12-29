@@ -1,4 +1,4 @@
-// Tests how the Devices view reports a list it cannot load or refresh: node --test src/views/Devices.test.mjs
+// Tests how the Devices view polls its list and reports failures: node --test src/views/Devices.test.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -17,6 +17,10 @@ const device = {
   key: "a", name: "Fan", kind: "fan", vendor: "", led_count: 1, zones: [], enabled: true, brightness: 50,
   fps_cap: 30, fps_auto: true, fps_default: 30, stats: { fps: 0, sent: 0, skipped: 0, errors: 0, idle: true },
 };
+
+// Stands in for the browser page, whose visibility the view watches.
+const page = Object.assign(new EventTarget(), { hidden: false });
+globalThis.document = page;
 
 // Renders the view with stand-in hooks, so each list request can be settled by hand.
 function mount() {
@@ -89,7 +93,7 @@ function mount() {
     poll()();
     return requests.at(-1);
   };
-  return { first: requests[0], request, view };
+  return { first: requests[0], request, requests, poll, view };
 }
 
 // Lets the settled request's handlers run.
@@ -156,4 +160,38 @@ test("does not mention a last known list when it was empty", async () => {
   request().reject(new Error("down"));
   await flush();
   assert.deepEqual(view(), { warning: "Couldn’t refresh devices. Retrying…", rows: 0, empty: false });
+});
+
+// A hidden window must stay quiet, then catch up as soon as it is shown again.
+test("pauses polling while hidden and refreshes on becoming visible", (t) => {
+  // Fake the timer before the effect starts it, then keep that effect mounted.
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const { requests, poll } = mount();
+  const stop = poll();
+  // Shows or hides the page the way the browser reports it.
+  const setHidden = (hidden) => {
+    page.hidden = hidden;
+    page.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  // Neither hiding the page nor the ticks that follow send a request.
+  let sent = requests.length;
+  setHidden(true);
+  t.mock.timers.tick(5000);
+  assert.equal(requests.length, sent);
+
+  // Returning sends exactly one request at once.
+  setHidden(false);
+  assert.equal(requests.length, ++sent);
+
+  // The one-second refresh carries on.
+  t.mock.timers.tick(1000);
+  assert.equal(requests.length, ++sent);
+
+  // After unmount, neither the timer nor the listener sends anything.
+  stop();
+  setHidden(true);
+  setHidden(false);
+  t.mock.timers.tick(5000);
+  assert.equal(requests.length, sent);
 });
