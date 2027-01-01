@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, b64ToBytes, debounce, get, paintRgb, type ParamValue, type Params, type PresetInfo, type Status } from "../api";
+import { api, b64ToBytes, debounce, get, paintRgb, previews, type ParamValue, type Params, type PresetInfo, type Status } from "../api";
 import { Btn, Icon, Panel, ParamControls } from "../components/ui";
 
 const PW = 40;
@@ -122,9 +122,7 @@ export default function Gallery({
         if (!document.hidden) {
           try {
             const t = (started - t0) / 1000;
-            const r = await get<{ w: number; h: number; frames: Record<string, string | null> }>(
-              `/api/previews?w=${PW}&h=${PH}&t=${t.toFixed(3)}&ids=${encodeURIComponent(visibleKey)}`,
-            );
+            const r = await previews(PW, PH, t, visibleKey.split(","));
             for (const [id, b64] of Object.entries(r.frames)) {
               const c = canvases.current.get(id);
               // The daemon sends null for a preset that fails to render: keep the card's last picture.

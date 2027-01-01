@@ -217,6 +217,14 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 
 export const get = <T,>(p: string) => api<T>("GET", p);
 
+/**
+ * Renders presets at w x h at time t (null: the preset failed to render).
+ * Keep the URL the same on every call: WebKit remembers the CORS preflight of each new URL until the window
+ * closes, so a changing query string here grew to gigabytes over a few days.
+ */
+export const previews = (w: number, h: number, t: number, ids: string[]) =>
+  api<{ w: number; h: number; frames: Record<string, string | null> }>("POST", "/api/previews", { w, h, t, ids });
+
 export function b64ToBytes(b64: string): Uint8Array {
   const s = atob(b64);
   const out = new Uint8Array(s.length);

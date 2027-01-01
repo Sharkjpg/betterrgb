@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, b64ToBytes, get, identify, paintRgb, type Layout, type LayoutItem, type Placement, type ShapeChoice, type Status } from "../api";
+import { api, b64ToBytes, get, identify, paintRgb, previews, type Layout, type LayoutItem, type Placement, type ShapeChoice, type Status } from "../api";
 import { Btn, Panel, Switch } from "../components/ui";
 import { ZoneWiring } from "../components/ZoneWiring";
 
@@ -72,12 +72,11 @@ export default function LayoutView({ status }: { status: Status | null }) {
             // Use the LED frame clock, even if Layout opened mid-sweep.
             const t = f.preset_time ?? (performance.now() - t0) / 1000;
             if (id && (t < lastPreview || t - lastPreview >= 0.125) && bg.current) {
-              const r = await get<{ w: number; h: number; frames: Record<string, string> }>(
-                `/api/previews?w=50&h=30&t=${t}&ids=${id}`,
-              );
+              const r = await previews(50, 30, t, [id]);
               if (stop || !bg.current) return;
               lastPreview = t;
-              if (r.frames[id]) paintRgb(bg.current, b64ToBytes(r.frames[id]), r.w, r.h);
+              const frame = r.frames[id];
+              if (frame) paintRgb(bg.current, b64ToBytes(frame), r.w, r.h);
             }
           } catch {
             /* ignore */
