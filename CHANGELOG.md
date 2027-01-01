@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- 25 new presets, tagged by theme, color, mood and motion for the Gallery filters. Ambient: Silk
+  Ribbons, Ember Bed, Candy Clouds. Nature: Moonlit Lake, Fireflies, Cherry Blossom, Snowfall, Forest
+  Canopy, Magma Cracks, Pool Caustics. Abstract: Kaleidoscope, Stained Glass, Honeycomb, Double
+  Helix, Liquid Chrome. Retro: Scanner, VU Meter, Disco Floor. Space: Black Hole, Spiral Galaxy,
+  Meteor Shower. Reactive: Fireworks, Paint Splash. Solid: Mood Light. Utility: Focus Timer.
 - New static Color Wheel preset arranges the hues around an adjustable center, in either direction.
 - `betterrgb-cli reset-params` restores the active preset's default parameters.
 - Fish and bash Tab completion now offers the active preset's control names after `set-param`.
