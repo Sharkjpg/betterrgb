@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, connect, get, openPresetsFolder, type Status } from "./api";
 import { Btn, Icon } from "./components/ui";
+import { PlayRandomButton } from "./components/PlayRandom";
 import Gallery from "./views/Gallery";
 import LayoutView from "./views/Layout";
 import Devices from "./views/Devices";
@@ -145,6 +146,7 @@ export default function App() {
             />
             <span className="w-8 font-mono">{status?.brightness}%</span>
           </label>
+          <PlayRandomButton status={status} refreshStatus={refreshStatus} />
           <Btn
             onClick={async () => {
               await api("POST", "/api/settings", { paused: !status?.paused }).catch(() => {});

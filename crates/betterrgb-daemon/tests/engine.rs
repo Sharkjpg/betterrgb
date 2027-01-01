@@ -609,3 +609,151 @@ fn quiet_hours_static_preset_goes_black_and_returns() {
     assert_eq!(e.backend().last_frame(0).unwrap(), &lit[..]);
     assert_eq!(stats(&e, "mock:keyboard").frames_sent, sent + 2);
 }
+
+#[test]
+fn play_random_cycles_selected_presets_on_a_timer() {
+    let dir = temp_presets(&[("moving", MOVING), ("white", STATIC_WHITE), ("third", MOVING), ("fourth", STATIC_WHITE)]);
+    let mut e = engine("moving", &dir);
+    let active = |e: &Engine| e.status_json()["active"]["id"].as_str().unwrap().to_string();
+
+    // Selected mode with nothing selected is refused.
+    assert!(e.set_shuffle(&json!({ "enabled": true, "mode": "selected", "selected": [] })).is_err());
+    assert!(!e.config().shuffle.enabled);
+
+    // Starting switches immediately, to a selected preset other than the current one.
+    let s = e.set_shuffle(&json!({ "enabled": true, "mode": "selected", "selected": ["white", "third", "missing"], "interval_secs": 1 })).unwrap();
+    assert_eq!(s["interval_secs"], 5, "interval is clamped to the 5 s minimum");
+    assert_eq!(s["pool"], 2, "unknown ids are not playable");
+    let first = active(&e);
+    assert!(first == "white" || first == "third", "started on {first}");
+
+    // Each tick past the interval moves on; with two presets it alternates (no repeats).
+    let mut seen = vec![first.clone()];
+    let mut t = Instant::now();
+    for _ in 0..4 {
+        t += Duration::from_millis(5100);
+        e.tick(t);
+        let now = active(&e);
+        assert_ne!(&now, seen.last().unwrap(), "played the same preset twice in a row");
+        assert!(now == "white" || now == "third");
+        seen.push(now);
+    }
+
+    // Skip works; picking a preset by hand (API) is what stops it, not activate().
+    e.shuffle_skip().unwrap();
+    assert!(e.config().shuffle.enabled);
+    e.stop_shuffle();
+    assert!(!e.config().shuffle.enabled);
+    assert!(e.status_json()["shuffle"]["next_in"].is_null());
+    let held = active(&e);
+    e.tick(t + Duration::from_secs(60));
+    assert_eq!(active(&e), held);
+}
+
+#[test]
+fn play_random_all_mode_plays_every_preset_before_repeating() {
+    let dir = temp_presets(&[("moving", MOVING), ("white", STATIC_WHITE), ("third", MOVING), ("fourth", STATIC_WHITE)]);
+    let mut e = engine("moving", &dir);
+    e.set_shuffle(&json!({ "enabled": true, "mode": "all", "interval_secs": 5 })).unwrap();
+    let mut played = vec![e.status_json()["active"]["id"].as_str().unwrap().to_string()];
+    for _ in 0..3 {
+        e.shuffle_skip().unwrap();
+        played.push(e.status_json()["active"]["id"].as_str().unwrap().to_string());
+    }
+    let mut uniq = played.clone();
+    uniq.sort();
+    uniq.dedup();
+    assert_eq!(uniq.len(), 4, "one round covers every preset: {played:?}");
+
+    // Pausing freezes the countdown.
+    e.settings(&json!({ "paused": true })).unwrap();
+    let left = e.shuffle_json()["next_in"].as_f64().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(e.shuffle_json()["next_in"].as_f64().unwrap(), left);
+}
+
+#[test]
+fn pausing_turns_devices_off_every_time_and_keeps_them_off() {
+    let dir = temp_presets(&[("moving", MOVING)]);
+    let mut e = engine("moving", &dir);
+    let t0 = Instant::now();
+    run_for(&mut e, t0, 0, 300);
+    let n = e.backend().devices().len();
+    assert!(n > 0);
+    let all_black = |e: &Engine| (0..n).all(|i| e.backend().last_frame(i).map(|f| f.iter().all(|&b| b == 0)).unwrap_or(true));
+    let mut ms = 300;
+    for round in 0..3 {
+        e.settings(&json!({ "paused": false })).unwrap();
+        run_for(&mut e, t0, ms, ms + 1000);
+        ms += 1000;
+        assert!(!all_black(&e), "round {round}: animating after resume");
+        e.settings(&json!({ "paused": true })).unwrap();
+        e.tick(t0 + Duration::from_millis(ms));
+        assert!(all_black(&e), "round {round}: black right after pausing");
+        // A controller that dropped the first black frame gets it again (duplicate check bypassed).
+        let sent: u64 = e.device_stats().iter().map(|(_, s)| s.frames_sent).sum();
+        run_for(&mut e, t0, ms, ms + 4000);
+        ms += 4000;
+        let resent: u64 = e.device_stats().iter().map(|(_, s)| s.frames_sent).sum::<u64>() - sent;
+        assert!(resent >= 5 * n as u64, "round {round}: black re-sent {resent} times to {n} devices");
+        assert!(all_black(&e), "round {round}: still black while paused");
+    }
+}
+
+#[test]
+fn playlists_are_edited_and_played() {
+    let dir = temp_presets(&[("moving", MOVING), ("white", STATIC_WHITE), ("third", MOVING), ("fourth", STATIC_WHITE)]);
+    let mut e = engine("moving", &dir);
+    let active = |e: &Engine| e.status_json()["active"]["id"].as_str().unwrap().to_string();
+
+    let a = e.create_playlist(&json!({ "name": "  Evening ", "presets": ["white", "white"] })).unwrap();
+    assert_eq!(a, json!({ "id": "p1", "name": "Evening", "presets": ["white"] }));
+    let b = e.create_playlist(&json!({ "name": "Party" })).unwrap();
+    assert_eq!(b["id"], "p2");
+
+    // Bad names and presets are refused and change nothing.
+    for bad in [json!({}), json!({ "name": " " }), json!({ "name": "EVENING" }), json!({ "name": "x".repeat(41) }), json!({ "name": "New", "presets": ["nope"] })] {
+        assert!(e.create_playlist(&bad).is_err(), "{bad}");
+    }
+    assert!(e.update_playlist("p2", &json!({ "name": "evening" })).is_err());
+    assert!(e.update_playlist("p9", &json!({ "name": "x" })).is_err());
+    assert_eq!(e.status_json()["playlists"].as_array().unwrap().len(), 2);
+
+    // Renaming to the same name in another case, adding and removing.
+    let a = e.update_playlist("p1", &json!({ "name": "evening", "add": ["third", "white"] })).unwrap();
+    assert_eq!(a, json!({ "id": "p1", "name": "evening", "presets": ["white", "third"] }));
+
+    // An empty or unknown playlist cannot be played.
+    assert!(e.set_shuffle(&json!({ "enabled": true, "mode": "playlist", "playlist": "p2" })).is_err());
+    assert!(e.set_shuffle(&json!({ "enabled": true, "mode": "playlist", "playlist": "p9" })).is_err());
+    assert!(!e.config().shuffle.enabled);
+
+    let s = e.set_shuffle(&json!({ "enabled": true, "mode": "playlist", "playlist": "p1" })).unwrap();
+    assert_eq!(s["pool"], 2);
+    for _ in 0..4 {
+        assert!(["white", "third"].contains(&active(&e).as_str()));
+        e.shuffle_skip().unwrap();
+    }
+
+    // Edits apply while it plays, without jumping away from the current preset.
+    let now = active(&e);
+    e.update_playlist("p1", &json!({ "add": ["fourth"], "remove": [now.clone()] })).unwrap();
+    assert_eq!(active(&e), now);
+    for _ in 0..4 {
+        e.shuffle_skip().unwrap();
+        assert_ne!(active(&e), now, "removed presets no longer play");
+    }
+
+    // Choosing another playlist while playing switches to it at once.
+    e.update_playlist("p2", &json!({ "add": ["moving"] })).unwrap();
+    e.set_shuffle(&json!({ "enabled": true, "mode": "playlist", "playlist": "p2" })).unwrap();
+    assert_eq!(active(&e), "moving");
+
+    // Deleting the one that plays stops random play; ids are not reused while others exist.
+    e.delete_playlist("p1").unwrap();
+    assert!(e.config().shuffle.enabled);
+    assert_eq!(e.create_playlist(&json!({ "name": "Third" })).unwrap()["id"], "p3");
+    e.delete_playlist("p2").unwrap();
+    assert!(!e.config().shuffle.enabled);
+    assert_eq!(e.shuffle_json()["mode"], "all");
+}

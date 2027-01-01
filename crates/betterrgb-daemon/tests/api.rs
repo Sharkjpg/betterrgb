@@ -85,6 +85,19 @@ fn api_round_trip() {
     assert_eq!(posted["frames"].as_object().map(|f| f.len()), Some(2), "{posted}");
     assert_eq!(posted["frames"]["fire"].as_str().map(|s| s.len()), Some(16 * 10 * 3 / 3 * 4), "{posted}");
 
+    // Playlists: create, add a preset, play, delete.
+    let (s, p) = http(port, "POST", "/api/playlists", Some(token), None, Some(json!({ "name": "Evening", "presets": ["fire"] })));
+    assert_eq!(s, 200, "{p}");
+    let path = format!("/api/playlists/{}", p["id"].as_str().unwrap());
+    let (s, p) = http(port, "PATCH", &path, Some(token), None, Some(json!({ "add": ["candle"] })));
+    assert_eq!((s, &p["presets"]), (200, &json!(["fire", "candle"])));
+    assert_eq!(http(port, "POST", "/api/playlists", Some(token), None, Some(json!({ "name": "evening" }))).0, 400);
+    let (s, v) = http(port, "POST", "/api/shuffle", Some(token), None, Some(json!({ "enabled": true, "mode": "playlist", "playlist": p["id"] })));
+    assert_eq!((s, v["pool"].as_u64()), (200, Some(2)), "{v}");
+    assert_eq!(http(port, "DELETE", &path, Some(token), None, None).0, 200);
+    let (_, v) = http(port, "GET", "/api/playlists", Some(token), None, None);
+    assert_eq!(v, json!([]));
+
     let (s, v) = http(port, "POST", "/api/studio/validate", Some(token), None, Some(json!({ "source": "return 1" })));
     assert_eq!(s, 200);
     assert_eq!(v["ok"], false);

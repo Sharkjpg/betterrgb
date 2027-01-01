@@ -72,7 +72,7 @@ when it finds it; see [docs/OPENRGB.md](docs/OPENRGB.md).
 | `crates/betterrgb-presets` | Sandboxed Luau preset runtime, schema, hot-reloading library, validator/benchmark |
 | `crates/betterrgb-cli` | `validate-preset`, `new-preset`, terminal `preview`, and a client for the running daemon |
 | `apps/betterrgb-ui` | Tauri v2 + Vite + React + Tailwind control panel (Presets, Layout, Devices, Studio) |
-| `presets/` | The 36 built-in presets |
+| `presets/` | The 61 built-in presets |
 | `scripts/bench_daemon.py` | Measures daemon RSS/CPU under a 500-LED load at 60 FPS |
 | `scripts/build.sh`, `scripts/build.ps1` | Builds for Linux and Windows |
 

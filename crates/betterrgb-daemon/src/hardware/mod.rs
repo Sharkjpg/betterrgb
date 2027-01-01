@@ -62,6 +62,10 @@ pub trait HardwareBackend {
     /// Pushes one frame to a device. `rgb` holds 3 bytes per LED, `led_count` LEDs.
     fn update_leds(&mut self, device: usize, rgb: &[u8]) -> Result<(), HwError>;
 
+    /// Forgets what was last sent to `device`, so the next `update_leds` reaches the hardware
+    /// even if it repeats the same frame (backends that skip duplicate frames).
+    fn forget_frame(&mut self, _device: usize) {}
+
     /// Optional: the last colors actually held by the hardware (mock backend). Used by tests.
     fn last_frame(&self, _device: usize) -> Option<&[u8]> {
         None

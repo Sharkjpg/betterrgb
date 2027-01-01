@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Playlists: tick the playlists a preset belongs to, or make a new one, in the Gallery sidebar. Click
+  a playlist above the presets to see only its presets, and to play, rename or delete it.
+- Play random switches to a random preset on a timer, from all presets, a selection or a playlist.
+- Pausing now keeps every device dark. Some ARGB hubs dropped the single black frame and stayed lit.
+- 25 new presets, tagged by theme, color, mood and motion for the Gallery filters. Ambient: Silk
+  Ribbons, Ember Bed, Candy Clouds. Nature: Moonlit Lake, Fireflies, Cherry Blossom, Snowfall, Forest
+  Canopy, Magma Cracks, Pool Caustics. Abstract: Kaleidoscope, Stained Glass, Honeycomb, Double
+  Helix, Liquid Chrome. Retro: Scanner, VU Meter, Disco Floor. Space: Black Hole, Spiral Galaxy,
+  Meteor Shower. Reactive: Fireworks, Paint Splash. Solid: Mood Light. Utility: Focus Timer.
 - New static Color Wheel preset arranges the hues around an adjustable center, in either direction.
 - `betterrgb-cli reset-params` restores the active preset's default parameters.
 - Fish and bash Tab completion now offers the active preset's control names after `set-param`.

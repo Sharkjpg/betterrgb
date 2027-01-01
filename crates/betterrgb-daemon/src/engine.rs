@@ -21,7 +21,10 @@
 //!   and no preset is rendered. The clock is read every 30 s, so a boundary takes effect within that.
 
 use crate::canvas::{self, CanvasSize, Placement};
-use crate::config::{in_quiet_window, BackendKind, ColorOrder, Config, DeviceSettings};
+use crate::config::{
+    in_quiet_window, BackendKind, ColorOrder, Config, DeviceSettings, Playlist, ShuffleMode, PLAYLISTS_MAX, PLAYLIST_NAME_MAX,
+    SHUFFLE_MAX_SECS, SHUFFLE_MIN_SECS,
+};
 use crate::hardware::composite::CompositeBackend;
 use crate::hardware::mock::MockBackend;
 use crate::hardware::native::NativeBackend;
@@ -50,6 +53,11 @@ const PREVIEW_TTL: Duration = Duration::from_secs(10);
 const CONFIG_SAVE_DELAY: Duration = Duration::from_secs(1);
 const MAX_CONSECUTIVE_HW_ERRORS: u32 = 30;
 const IDENTIFY_FPS: f64 = 20.0;
+/// Paused: black is sent again after these delays (seconds after the previous send), then
+/// every [`BLACKOUT_KEEPALIVE`]. Some controllers (Airgoo/DRGB ARGB hubs behind OpenRGB) drop a
+/// frame that arrives right after the previous one, which left fans frozen instead of dark.
+const BLACKOUT_REPEATS: [f64; 5] = [0.1, 0.25, 0.5, 1.0, 2.0];
+const BLACKOUT_KEEPALIVE: Duration = Duration::from_secs(5);
 pub const IDENTIFY_DEFAULT_SECS: f64 = 6.0;
 /// How often the local time is compared with the quiet-hours window.
 const QUIET_CHECK: Duration = Duration::from_secs(30);
@@ -219,7 +227,9 @@ pub struct Engine {
     previews: Option<PreviewPool>,
     studio: Option<Studio>,
     force_fps: Option<u32>,
-    paused_blackout_sent: bool,
+    /// Paused: how many black frames were sent since pausing, and when the next one is due.
+    blackout_sends: usize,
+    blackout_next: Instant,
     identify: Option<Identify>,
     /// Static preset detected: nothing is rendered until [`Engine::wake`].
     asleep: bool,
@@ -236,6 +246,13 @@ pub struct Engine {
     next_quiet_check: Instant,
     /// Source of the local time, replaceable so tests need not wait for the real clock.
     clock: Box<dyn Fn() -> u16 + Send>,
+    /// "Play random": when the next random preset is due (running and not paused).
+    shuffle_next: Option<Instant>,
+    /// "Play random" while lighting is paused: time left on the countdown.
+    shuffle_left: Option<Duration>,
+    /// Presets still to play in this round, so every preset plays once before any repeats.
+    shuffle_bag: Vec<String>,
+    rng: u64,
 }
 
 pub fn make_backend(cfg: &Config) -> Box<dyn HardwareBackend> {
@@ -303,7 +320,8 @@ impl Engine {
             previews: None,
             studio: None,
             force_fps: opts.force_fps.map(|f| f.clamp(1, MAX_FPS)),
-            paused_blackout_sent: false,
+            blackout_sends: 0,
+            blackout_next: now,
             identify: None,
             asleep: false,
             static_checked: false,
@@ -316,6 +334,10 @@ impl Engine {
             quiet: false,
             next_quiet_check: now,
             clock: Box::new(local_minutes),
+            shuffle_next: None,
+            shuffle_left: None,
+            shuffle_bag: Vec::new(),
+            rng: seed(),
         };
         let id = e.cfg.active_preset.clone();
         if e.activate(&id, None).is_err() {
@@ -323,6 +345,10 @@ impl Engine {
             if let Some(first) = first {
                 let _ = e.activate(&first, None);
             }
+        }
+        if e.cfg.shuffle.enabled {
+            // Resume random play where it left off: the restored preset plays a full interval.
+            e.schedule_shuffle();
         }
         Ok(e)
     }
@@ -377,6 +403,9 @@ impl Engine {
         if self.quiet_window.is_some() {
             w = w.min(self.next_quiet_check);
         }
+        if let Some(s) = self.shuffle_next {
+            w = w.min(s);
+        }
         if let Some(id) = &self.identify {
             return w.min(id.next).min(id.until);
         }
@@ -390,13 +419,10 @@ impl Engine {
             }
             return w;
         }
-        if self.asleep {
-            return w;
-        }
         if self.cfg.paused {
-            if !self.paused_blackout_sent {
-                return now;
-            }
+            return w.min(self.blackout_next);
+        }
+        if self.asleep {
             return w;
         }
         if self.active.is_some() {
@@ -435,6 +461,15 @@ impl Engine {
             self.rt.collect_garbage();
         }
         self.check_quiet_hours(now);
+        if let Some(due) = self.shuffle_next {
+            if now >= due {
+                match &self.identify {
+                    // Do not switch under an identify highlight; switch right after it.
+                    Some(id) => self.shuffle_next = Some(id.until),
+                    None => self.shuffle_advance(),
+                }
+            }
+        }
         self.render(now);
     }
 
@@ -467,7 +502,7 @@ impl Engine {
             for d in &mut self.devices {
                 d.has_sent = false;
             }
-            self.paused_blackout_sent = false;
+            self.restart_blackout();
             self.wake();
         }
     }
@@ -549,18 +584,11 @@ impl Engine {
             }
         }
         if self.cfg.paused {
-            if !self.paused_blackout_sent {
-                self.paused_blackout_sent = true;
-                for i in 0..self.devices.len() {
-                    if self.devices[i].settings.enabled {
-                        let n = self.devices[i].range.len() * 3;
-                        let black = vec![0u8; n];
-                        let _ = self.backend.update_leds(i, &black);
-                        self.devices[i].last_sent = black;
-                        self.devices[i].has_sent = true;
-                    }
-                }
-                self.colors.iter_mut().for_each(|c| *c = 0);
+            if now >= self.blackout_next {
+                self.send_blackout();
+                let delay = BLACKOUT_REPEATS.get(self.blackout_sends).map(|s| Duration::from_secs_f64(*s)).unwrap_or(BLACKOUT_KEEPALIVE);
+                self.blackout_sends += 1;
+                self.blackout_next = now + delay;
             }
             return;
         }
@@ -697,6 +725,30 @@ impl Engine {
         }
     }
 
+    /// Paused: turns every enabled device off. Always reaches the hardware (no duplicate-frame
+    /// skipping), because the repeats exist for controllers that dropped the previous one.
+    fn send_blackout(&mut self) {
+        for i in 0..self.devices.len() {
+            if self.devices[i].settings.enabled && !self.devices[i].range.is_empty() {
+                let black = vec![0u8; self.devices[i].range.len() * 3];
+                self.backend.forget_frame(i);
+                if self.backend.update_leds(i, &black).is_ok() {
+                    self.devices[i].stats.frames_sent += 1;
+                }
+                self.devices[i].last_sent = black;
+                self.devices[i].has_sent = true;
+            }
+        }
+        self.colors.iter_mut().for_each(|c| *c = 0);
+        self.frame_seq += 1;
+    }
+
+    /// Starts the paused black-out sequence over (just paused, or something re-took the devices).
+    fn restart_blackout(&mut self) {
+        self.blackout_sends = 0;
+        self.blackout_next = Instant::now();
+    }
+
     /// Every enabled device with LEDs has shown the same frame for at least [`IDLE_AFTER`].
     fn all_idle(&self, now: Instant) -> bool {
         let mut any = false;
@@ -800,7 +852,7 @@ impl Engine {
         for d in &mut self.devices {
             d.has_sent = false;
         }
-        self.paused_blackout_sent = false;
+        self.restart_blackout();
         self.wake();
     }
 
@@ -857,7 +909,7 @@ impl Engine {
         for d in &mut self.devices {
             d.has_sent = false;
         }
-        self.paused_blackout_sent = false;
+        self.restart_blackout();
         self.wake();
         self.events.push(msg.clone());
         crate::log::info(&msg);
@@ -892,6 +944,7 @@ impl Engine {
             offset += n;
         }
         crate::log::info(&format!("{} devices, {} LEDs", self.devices.len(), offset));
+        self.restart_blackout();
         self.refresh_items();
     }
 
@@ -1098,6 +1151,8 @@ impl Engine {
                 "controls": a.instance.module().controls,
             })),
             "active_error": self.active_error,
+            "shuffle": self.shuffle_json(),
+            "playlists": self.playlists_json(),
             "devices": self.devices.len(),
             "leds": leds,
             "frames": self.stats.frames,
@@ -1458,7 +1513,8 @@ impl Engine {
         }
         if let Some(p) = v.get("paused").and_then(|b| b.as_bool()) {
             self.cfg.paused = p;
-            self.paused_blackout_sent = false;
+            self.sync_shuffle_pause();
+            self.restart_blackout();
             for d in &mut self.devices {
                 d.has_sent = false;
                 d.next_due = Instant::now();
@@ -1631,6 +1687,313 @@ impl Engine {
         }
     }
 
+    // ---- play random (shuffle) --------------------------------------------------------------
+
+    fn shuffle_interval(&self) -> Duration {
+        Duration::from_secs(self.cfg.shuffle.interval_secs.clamp(SHUFFLE_MIN_SECS, SHUFFLE_MAX_SECS) as u64)
+    }
+
+    /// Starts a full countdown (or parks it while lighting is paused).
+    fn schedule_shuffle(&mut self) {
+        if !self.cfg.shuffle.enabled {
+            self.shuffle_next = None;
+            self.shuffle_left = None;
+            return;
+        }
+        let iv = self.shuffle_interval();
+        if self.cfg.paused {
+            self.shuffle_next = None;
+            self.shuffle_left = Some(iv);
+        } else {
+            self.shuffle_next = Some(Instant::now() + iv);
+            self.shuffle_left = None;
+        }
+    }
+
+    /// Freezes the countdown while lighting is paused, resumes it afterwards.
+    fn sync_shuffle_pause(&mut self) {
+        if !self.cfg.shuffle.enabled {
+            return;
+        }
+        let now = Instant::now();
+        if self.cfg.paused {
+            if let Some(n) = self.shuffle_next.take() {
+                self.shuffle_left = Some(n.saturating_duration_since(now));
+            }
+        } else if let Some(left) = self.shuffle_left.take() {
+            self.shuffle_next = Some(now + left);
+        } else if self.shuffle_next.is_none() {
+            self.shuffle_next = Some(now + self.shuffle_interval());
+        }
+    }
+
+    /// Presets random play can pick: loaded, and in the selection or playlist if the mode asks for one.
+    fn shuffle_pool(&self) -> Vec<String> {
+        let loaded = self.lib.entries().filter(|e| e.module.is_some()).map(|e| e.id.clone());
+        match self.cfg.shuffle.mode {
+            ShuffleMode::All => loaded.collect(),
+            ShuffleMode::Selected => loaded.filter(|id| self.cfg.shuffle.selected.contains(id)).collect(),
+            ShuffleMode::Playlist => match self.playlist(&self.cfg.shuffle.playlist) {
+                Some(p) => loaded.filter(|id| p.presets.contains(id)).collect(),
+                None => Vec::new(),
+            },
+        }
+    }
+
+    fn next_rand(&mut self) -> u64 {
+        // xorshift64*: plenty for picking light shows.
+        let mut x = self.rng;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Switches to the next random preset now and restarts the countdown.
+    fn shuffle_advance(&mut self) {
+        let pool = self.shuffle_pool();
+        if pool.is_empty() {
+            self.cfg.shuffle.enabled = false;
+            self.shuffle_next = None;
+            self.shuffle_left = None;
+            self.shuffle_bag.clear();
+            self.mark_dirty();
+            let msg = "Play random stopped: none of the chosen presets are available".to_string();
+            crate::log::warn(&msg);
+            self.events.push(msg);
+            return;
+        }
+        let current = self.active.as_ref().map(|a| a.id.clone());
+        for _ in 0..pool.len() * 2 + 1 {
+            if self.shuffle_bag.is_empty() {
+                let mut bag = pool.clone();
+                for i in (1..bag.len()).rev() {
+                    let j = (self.next_rand() % (i as u64 + 1)) as usize;
+                    bag.swap(i, j);
+                }
+                // The bag is drawn from the end: never start a round with what is playing now.
+                let last = bag.len().saturating_sub(1);
+                if last > 0 && bag.last() == current.as_ref() {
+                    bag.swap(0, last);
+                }
+                self.shuffle_bag = bag;
+            }
+            let Some(id) = self.shuffle_bag.pop() else { break };
+            if !pool.contains(&id) || (pool.len() > 1 && Some(&id) == current.as_ref()) {
+                continue;
+            }
+            match self.activate(&id, None) {
+                Ok(()) => {
+                    crate::log::debug(&format!("play random: '{id}'"));
+                    break;
+                }
+                Err(e) => crate::log::warn(&format!("play random: skipping '{id}': {e}")),
+            }
+        }
+        self.schedule_shuffle();
+    }
+
+    pub fn shuffle_json(&self) -> Value {
+        let s = &self.cfg.shuffle;
+        let left = match (self.shuffle_next, self.shuffle_left) {
+            (Some(n), _) => Some(n.saturating_duration_since(Instant::now())),
+            (None, Some(l)) => Some(l),
+            _ => None,
+        };
+        json!({
+            "enabled": s.enabled,
+            "interval_secs": s.interval_secs,
+            "mode": s.mode,
+            "selected": s.selected,
+            "playlist": s.playlist,
+            "pool": self.shuffle_pool().len(),
+            "next_in": left.map(|d| (d.as_secs_f64() * 10.0).round() / 10.0),
+        })
+    }
+
+    /// Updates random play. Body fields (all optional): `enabled`, `interval_secs`, `mode`
+    /// (`"all"` | `"selected"` | `"playlist"`), `selected` (preset ids), `playlist` (playlist id).
+    /// Turning it on switches right away, and so does a new choice without the current preset.
+    pub fn set_shuffle(&mut self, v: &Value) -> Result<Value, String> {
+        let mut s = self.cfg.shuffle.clone();
+        if let Some(i) = v.get("interval_secs") {
+            let i = i.as_f64().filter(|i| i.is_finite()).ok_or("interval_secs must be a number")?;
+            s.interval_secs = (i.round().max(0.0) as u64).clamp(SHUFFLE_MIN_SECS as u64, SHUFFLE_MAX_SECS as u64) as u32;
+        }
+        if let Some(m) = v.get("mode") {
+            s.mode = serde_json::from_value(m.clone()).map_err(|_| "mode must be \"all\", \"selected\" or \"playlist\"")?;
+        }
+        if let Some(sel) = v.get("selected") {
+            let arr = sel.as_array().ok_or("selected must be an array of preset ids")?;
+            let mut ids: Vec<String> = Vec::new();
+            for x in arr {
+                let id = x.as_str().ok_or("selected must be an array of preset ids")?.to_string();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            s.selected = ids;
+        }
+        if let Some(p) = v.get("playlist") {
+            s.playlist = p.as_str().ok_or("playlist must be a playlist id")?.to_string();
+        }
+        if s.mode == ShuffleMode::Playlist && self.playlist(&s.playlist).is_none() {
+            return Err("that playlist does not exist".into());
+        }
+        let turn_on = v.get("enabled").and_then(|b| b.as_bool());
+        let was = s.enabled;
+        if let Some(on) = turn_on {
+            s.enabled = on;
+        }
+        let old = &self.cfg.shuffle;
+        let pool_changed = s.mode != old.mode || s.selected != old.selected || s.playlist != old.playlist;
+        let interval_changed = s.interval_secs != self.cfg.shuffle.interval_secs;
+        self.cfg.shuffle = s;
+        if pool_changed {
+            self.shuffle_bag.clear();
+        }
+        if self.cfg.shuffle.enabled && self.shuffle_pool().is_empty() {
+            self.cfg.shuffle.enabled = false;
+            self.schedule_shuffle();
+            self.mark_dirty();
+            return Err(match self.cfg.shuffle.mode {
+                ShuffleMode::All => "no presets are loaded".into(),
+                ShuffleMode::Selected => "select at least one preset that loads".into(),
+                ShuffleMode::Playlist => "this playlist has no presets to play yet".into(),
+            });
+        }
+        let current = self.active.as_ref().map(|a| a.id.clone()).unwrap_or_default();
+        let left_pool = pool_changed && !self.shuffle_pool().contains(&current);
+        if self.cfg.shuffle.enabled && (!was || left_pool) {
+            self.shuffle_bag.clear();
+            self.shuffle_advance();
+        } else if self.cfg.shuffle.enabled && interval_changed {
+            self.schedule_shuffle();
+        } else if !self.cfg.shuffle.enabled {
+            self.schedule_shuffle();
+        }
+        self.mark_dirty();
+        Ok(self.shuffle_json())
+    }
+
+    /// Jumps to the next random preset now (random play must be on).
+    pub fn shuffle_skip(&mut self) -> Result<Value, String> {
+        if !self.cfg.shuffle.enabled {
+            return Err("play random is not running".into());
+        }
+        self.shuffle_advance();
+        Ok(self.status_json())
+    }
+
+    /// The user picked a preset by hand: random play stops.
+    pub fn stop_shuffle(&mut self) {
+        if self.cfg.shuffle.enabled {
+            self.cfg.shuffle.enabled = false;
+            self.schedule_shuffle();
+            self.mark_dirty();
+        }
+    }
+
+    // ---- playlists --------------------------------------------------------------------------
+
+    fn playlist(&self, id: &str) -> Option<&Playlist> {
+        self.cfg.playlists.iter().find(|p| p.id == id)
+    }
+
+    pub fn playlists_json(&self) -> Value {
+        json!(self.cfg.playlists)
+    }
+
+    /// Trims a playlist name and rejects empty, overlong and duplicate ones (`except`: the playlist being renamed).
+    fn check_playlist_name(&self, v: Option<&Value>, except: &str) -> Result<String, String> {
+        let name = v.and_then(|n| n.as_str()).ok_or("name must be a string")?.trim().to_string();
+        if name.is_empty() || name.chars().count() > PLAYLIST_NAME_MAX {
+            return Err(format!("a playlist name needs 1 to {PLAYLIST_NAME_MAX} characters"));
+        }
+        if self.cfg.playlists.iter().any(|p| p.id != except && p.name.to_lowercase() == name.to_lowercase()) {
+            return Err(format!("there is already a playlist called \"{name}\""));
+        }
+        Ok(name)
+    }
+
+    /// Reads a list of existing preset ids from a request field (missing: empty).
+    fn preset_ids(&self, v: Option<&Value>) -> Result<Vec<String>, String> {
+        let Some(v) = v else { return Ok(Vec::new()) };
+        let mut ids: Vec<String> = Vec::new();
+        for x in v.as_array().ok_or("presets must be an array of preset ids")? {
+            let id = x.as_str().ok_or("presets must be an array of preset ids")?;
+            if self.lib.get(id).is_none() {
+                return Err(format!("unknown preset '{id}'"));
+            }
+            if !ids.iter().any(|i| i == id) {
+                ids.push(id.to_string());
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Creates a playlist from `name` and optional `presets`. Returns it.
+    pub fn create_playlist(&mut self, v: &Value) -> Result<Value, String> {
+        if self.cfg.playlists.len() >= PLAYLISTS_MAX {
+            return Err(format!("there can be at most {PLAYLISTS_MAX} playlists"));
+        }
+        let name = self.check_playlist_name(v.get("name"), "")?;
+        let presets = self.preset_ids(v.get("presets"))?;
+        let n = self.cfg.playlists.iter().filter_map(|p| p.id.strip_prefix('p')?.parse::<u32>().ok()).max().unwrap_or(0);
+        let p = Playlist { id: format!("p{}", n.saturating_add(1)), name, presets };
+        let out = json!(p);
+        self.cfg.playlists.push(p);
+        self.mark_dirty();
+        Ok(out)
+    }
+
+    /// Changes a playlist: `name`, `add` and `remove` (preset ids), all optional. Returns it.
+    pub fn update_playlist(&mut self, id: &str, v: &Value) -> Result<Value, String> {
+        let i = self.cfg.playlists.iter().position(|p| p.id == id).ok_or("that playlist does not exist")?;
+        let name = v.get("name").map(|n| self.check_playlist_name(Some(n), id)).transpose()?;
+        let mut add = self.preset_ids(v.get("add"))?;
+        // Ids of deleted presets can be removed too, so these are not checked against the library.
+        let remove: Vec<&str> = match v.get("remove") {
+            Some(r) => r.as_array().ok_or("remove must be an array of preset ids")?.iter().filter_map(|x| x.as_str()).collect(),
+            None => Vec::new(),
+        };
+        let p = &mut self.cfg.playlists[i];
+        if let Some(n) = name {
+            p.name = n;
+        }
+        p.presets.retain(|x| !remove.contains(&x.as_str()));
+        add.retain(|x| !p.presets.contains(x));
+        p.presets.extend(add.iter().cloned());
+        let out = json!(p);
+        // Playing now: new presets join the current round. Removed ones are skipped when drawn.
+        if self.cfg.shuffle.enabled && self.cfg.shuffle.mode == ShuffleMode::Playlist && self.cfg.shuffle.playlist == id {
+            for x in add {
+                if !self.shuffle_bag.contains(&x) {
+                    let at = (self.next_rand() % (self.shuffle_bag.len() as u64 + 1)) as usize;
+                    self.shuffle_bag.insert(at, x);
+                }
+            }
+        }
+        self.mark_dirty();
+        Ok(out)
+    }
+
+    /// Deletes a playlist (never its presets). Random play stops if it was playing this one.
+    pub fn delete_playlist(&mut self, id: &str) -> Result<Value, String> {
+        let i = self.cfg.playlists.iter().position(|p| p.id == id).ok_or("that playlist does not exist")?;
+        self.cfg.playlists.remove(i);
+        if self.cfg.shuffle.playlist == id {
+            if self.cfg.shuffle.mode == ShuffleMode::Playlist {
+                self.stop_shuffle();
+                self.cfg.shuffle.mode = ShuffleMode::All;
+            }
+            self.cfg.shuffle.playlist.clear();
+        }
+        self.mark_dirty();
+        Ok(self.playlists_json())
+    }
+
     // ---- test helpers -----------------------------------------------------------------------
 
     pub fn backend(&self) -> &dyn HardwareBackend {
@@ -1648,4 +2011,9 @@ impl Engine {
     pub fn config(&self) -> &Config {
         &self.cfg
     }
+}
+
+fn seed() -> u64 {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    (nanos ^ (std::process::id() as u64).rotate_left(32) ^ 0x9E37_79B9_7F4A_7C15) | 1
 }

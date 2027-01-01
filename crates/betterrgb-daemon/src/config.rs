@@ -206,6 +206,60 @@ pub struct Config {
     /// Read it through [`Config::quiet_window`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quiet_hours: Option<serde_json::Value>,
+    /// "Play random": switches to a random preset on a timer.
+    pub shuffle: ShuffleConfig,
+    /// Named groups of presets, in the order they were created.
+    pub playlists: Vec<Playlist>,
+}
+
+pub const PLAYLIST_NAME_MAX: usize = 40;
+pub const PLAYLISTS_MAX: usize = 50;
+
+/// A named group of presets, for filtering the gallery and for "Play random".
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playlist {
+    /// Stable id, so renaming a playlist breaks nothing that refers to it.
+    pub id: String,
+    pub name: String,
+    /// Preset ids in the order they were added. Ids of deleted presets stay and are ignored.
+    pub presets: Vec<String>,
+}
+
+/// Which presets "Play random" picks from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShuffleMode {
+    /// Every preset that loads.
+    #[default]
+    All,
+    /// Only the presets in [`ShuffleConfig::selected`].
+    Selected,
+    /// Only the presets in the playlist [`ShuffleConfig::playlist`].
+    Playlist,
+}
+
+pub const SHUFFLE_MIN_SECS: u32 = 5;
+pub const SHUFFLE_MAX_SECS: u32 = 7 * 24 * 3600;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShuffleConfig {
+    /// Random play is running (survives daemon restarts).
+    pub enabled: bool,
+    /// Seconds each preset plays before the next random one.
+    pub interval_secs: u32,
+    pub mode: ShuffleMode,
+    /// Preset ids used in [`ShuffleMode::Selected`].
+    pub selected: Vec<String>,
+    /// Playlist id used in [`ShuffleMode::Playlist`].
+    pub playlist: String,
+}
+
+impl Default for ShuffleConfig {
+    fn default() -> Self {
+        ShuffleConfig { enabled: false, interval_secs: 300, mode: ShuffleMode::All, selected: Vec::new(), playlist: String::new() }
+    }
 }
 
 impl Default for Config {
@@ -226,6 +280,8 @@ impl Default for Config {
             native_hid: true,
             static_gpu: false,
             quiet_hours: None,
+            shuffle: ShuffleConfig::default(),
+            playlists: Vec::new(),
         }
     }
 }

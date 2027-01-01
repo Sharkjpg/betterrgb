@@ -51,6 +51,10 @@ export interface Status {
   brightness: number;
   active: { id: string; name: string; revision: number; params: Params; controls: Control[] } | null;
   active_error: PresetError | null;
+  /** "Play random": a random preset on a timer. */
+  shuffle?: Shuffle;
+  /** Missing when the daemon is older than this window. */
+  playlists?: Playlist[];
   devices: number;
   leds: number;
   frames: number;
@@ -64,6 +68,29 @@ export interface Status {
     openrgb: { host: string; port: number; autostart: boolean; executable: string; stop_on_exit: boolean };
   };
   events: string[];
+}
+
+/** A named group of presets. Ids of presets that no longer exist may remain in it. */
+export interface Playlist {
+  id: string;
+  name: string;
+  presets: string[];
+}
+
+export type ShuffleMode = "all" | "selected" | "playlist";
+
+export interface Shuffle {
+  enabled: boolean;
+  interval_secs: number;
+  mode: ShuffleMode;
+  /** Preset ids used in "selected" mode. */
+  selected: string[];
+  /** Playlist id used in "playlist" mode. */
+  playlist: string;
+  /** Presets random play can currently pick from. */
+  pool: number;
+  /** Seconds until the next switch (counts down while running, frozen while paused). */
+  next_in: number | null;
 }
 
 export interface Placement {
