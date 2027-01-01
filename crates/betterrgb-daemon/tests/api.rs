@@ -78,6 +78,12 @@ fn api_round_trip() {
     let (s, prev) = http(port, "GET", "/api/previews?w=16&h=10&ids=fire,matrix", Some(token), None, None);
     assert_eq!(s, 200);
     assert_eq!(prev["frames"]["fire"].as_str().map(|s| s.len()), Some(16 * 10 * 3 / 3 * 4), "{prev}");
+    // The UI sends the same request as a body.
+    let (s, posted) = http(port, "POST", "/api/previews", Some(token), None, Some(json!({ "w": 16, "h": 10, "t": 1.5, "ids": ["fire", "matrix"] })));
+    assert_eq!(s, 200);
+    assert_eq!((posted["w"].as_u64(), posted["h"].as_u64()), (Some(16), Some(10)), "{posted}");
+    assert_eq!(posted["frames"].as_object().map(|f| f.len()), Some(2), "{posted}");
+    assert_eq!(posted["frames"]["fire"].as_str().map(|s| s.len()), Some(16 * 10 * 3 / 3 * 4), "{posted}");
 
     let (s, v) = http(port, "POST", "/api/studio/validate", Some(token), None, Some(json!({ "source": "return 1" })));
     assert_eq!(s, 200);

@@ -65,7 +65,8 @@ UI starts the daemon if it is not running.
 ## UI
 
 The UI never renders lighting itself. Gallery thumbnails come from `/api/previews`
-(tiny frames rendered by the daemon at ~8 FPS while visible), the Layout view polls
+(tiny frames rendered by the daemon at ~8 FPS while visible; always the same URL, because
+WebKit keeps a CORS preflight in memory for every new one), the Layout view polls
 `/api/frame` for live LED colors, and Preset Studio compiles and renders through
 `/api/studio/*` in a separate scratch instance so editing never disturbs the lights.
 

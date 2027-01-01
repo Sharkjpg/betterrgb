@@ -245,6 +245,18 @@ fn route(m: &Method, segs: &[&str], qs: &[(String, String)], body: Value, e: &En
             let (w, h, t) = (num("w", 32.0) as u32, num("h", 18.0) as u32, num("t", 0.0));
             some(e.call(move |e| e.previews_json(ids, w, h, t)))
         }
+        // The same with everything in the body. The UI polls this one: a new `t` in the URL every time would
+        // need a new CORS preflight, and WebKit keeps each one in memory until the window closes.
+        (Post, ["api", "previews"]) => {
+            let ids = body
+                .get("ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>())
+                .filter(|ids| !ids.is_empty());
+            let n = |k: &str, d: f64| body.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
+            let (w, h, t) = (n("w", 32.0) as u32, n("h", 18.0) as u32, n("t", 0.0));
+            some(e.call(move |e| e.previews_json(ids, w, h, t)))
+        }
         (Post, ["api", "studio", "compile"]) => {
             let src = body.get("source").and_then(|s| s.as_str()).unwrap_or("").to_string();
             let params = match params_from(body.get("params")) {

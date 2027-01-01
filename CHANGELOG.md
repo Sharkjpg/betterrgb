@@ -32,6 +32,8 @@
   center and radius controls.
 - New static Split preset with two colors and an adjustable horizontal or vertical divider.
 - `betterrgb-cli completions fish|bash` prints a tab completion script, including preset ids.
+- Fixed the window slowly filling memory on Linux while the Gallery or Layout page was open
+  (about 2 GB over two days).
 
 ## 0.2.2
 
