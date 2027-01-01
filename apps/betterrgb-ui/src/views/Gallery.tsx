@@ -22,6 +22,10 @@ export default function Gallery({
   const [favOnly, setFavOnly] = useState(false);
   const [playlistId, setPlaylistId] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  // Several presets picked at once, to put them in playlists. Kept while filters change, so picks can
+  // be collected from several searches.
+  const [marked, setMarked] = useState<Set<string>>(new Set());
+  const anchor = useRef<string | null>(null); // where a Shift+click range starts
   const [params, setParams] = useState<Params>({});
   const canvases = useRef(new Map<string, HTMLCanvasElement>());
   const grid = useRef<HTMLDivElement>(null);
@@ -110,6 +114,54 @@ export default function Gallery({
     if (!q) return true;
     return [p.name, p.id, p.description ?? "", p.category ?? "", ...p.tags].join(" ").toLowerCase().includes(q);
   });
+  const markedPresets = presets.filter((p) => marked.has(p.id));
+  const selecting = markedPresets.length > 0;
+  const allMarked = visible.length > 0 && visible.every((p) => marked.has(p.id));
+  const markVisible = () => setMarked((m) => new Set([...m, ...visible.map((p) => p.id)]));
+  const clearMarked = () => {
+    setMarked(new Set());
+    anchor.current = null;
+  };
+  const toggleMark = (id: string) => {
+    const next = new Set(marked);
+    // As in a file manager, the preset already selected by a plain click is the first of the group.
+    if (!selecting && selected && selected !== id && visible.some((p) => p.id === selected)) next.add(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    anchor.current = id;
+    setMarked(next);
+  };
+  /** Shift+click: marks everything from the last clicked card to this one. */
+  const markRange = (id: string) => {
+    const from = visible.findIndex((p) => p.id === anchor.current);
+    const to = visible.findIndex((p) => p.id === id);
+    if (from < 0) return toggleMark(id);
+    const range = visible.slice(Math.min(from, to), Math.max(from, to) + 1).map((p) => p.id);
+    setMarked((m) => new Set([...m, ...range]));
+  };
+  const onCardClick = (e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, id: string) => {
+    if (e.shiftKey) return markRange(id);
+    // While presets are marked, plain clicks toggle too, so one slip does not lose the whole group.
+    if (e.ctrlKey || e.metaKey || selecting) return toggleMark(id);
+    anchor.current = id;
+    setSelected(id);
+  };
+  // Ctrl+A marks every preset shown, Escape ends selecting. Text fields and open dialogs keep their keys.
+  const onKey = useRef<(e: KeyboardEvent) => void>(() => {});
+  onKey.current = (e) => {
+    const el = e.target as HTMLElement;
+    const typing = el.matches?.("textarea, select, input:not([type=checkbox]):not([type=range]):not([type=color])");
+    if (typing || document.querySelector("[role=dialog]")) return;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "a") {
+      e.preventDefault();
+      markVisible();
+    } else if (e.key === "Escape") clearMarked();
+  };
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => onKey.current(e);
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, []);
   const visibleKey = visible
     .filter((p) => onScreen.has(p.id))
     .map((p) => p.id)
@@ -265,16 +317,39 @@ export default function Gallery({
             onClose={() => setPlaylistId(null)}
           />
         )}
+        <div className="flex min-h-7 items-center gap-2 text-xs text-slate-400">
+          <span className="flex-1" aria-live="polite">
+            {selecting
+              ? `${markedPresets.length} selected. Click presets to add or remove them.`
+              : `${visible.length} ${visible.length === 1 ? "preset" : "presets"}. Ctrl+click or Shift+click to select several.`}
+          </span>
+          <button
+            disabled={visible.length === 0 || allMarked}
+            onClick={markVisible}
+            title="Select every preset shown (Ctrl+A)"
+            className="rounded-lg bg-white/5 px-2.5 py-1 text-slate-200 hover:bg-white/10 disabled:opacity-40"
+          >
+            Select all
+          </button>
+          {selecting && (
+            <button onClick={clearMarked} title="Unselect everything (Esc)" className="rounded-lg bg-white/5 px-2.5 py-1 text-slate-200 hover:bg-white/10">
+              Clear
+            </button>
+          )}
+        </div>
         <div ref={grid} className="grid flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-3 overflow-y-auto pr-1 pb-2">
           {visible.map((p) => {
             const isActive = p.id === activeId;
-            const isSel = p.id === sel?.id;
+            const isMarked = marked.has(p.id);
+            const isSel = selecting ? isMarked : p.id === sel?.id;
             return (
               <div
                 key={p.id}
-                onClick={() => setSelected(p.id)}
-                onDoubleClick={() => activate(p.id)}
-                className={`group glass relative cursor-pointer overflow-hidden rounded-2xl transition hover:-translate-y-0.5 ${isActive ? "glow-ring" : isSel ? "ring-1 ring-white/30" : ""}`}
+                onClick={(e) => onCardClick(e, p.id)}
+                onDoubleClick={(e) => {
+                  if (!selecting && !e.ctrlKey && !e.metaKey && !e.shiftKey) activate(p.id);
+                }}
+                className={`group glass relative cursor-pointer overflow-hidden rounded-2xl transition select-none hover:-translate-y-0.5 ${isMarked ? "ring-2 ring-violet-400" : isActive ? "glow-ring" : isSel ? "ring-1 ring-white/30" : ""}`}
               >
                 <div className="relative aspect-[5/3] overflow-hidden bg-black">
                   <canvas
@@ -292,8 +367,22 @@ export default function Gallery({
                     className="h-full w-full scale-110 blur-[1.5px]"
                   />
                   <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+                  <button
+                    role="checkbox"
+                    aria-checked={isMarked}
+                    aria-label={`Select ${p.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (e.shiftKey) markRange(p.id);
+                      else toggleMark(p.id);
+                    }}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    className={`absolute top-2 left-2 flex h-5 w-5 items-center justify-center rounded-md border transition focus-visible:opacity-100 ${isMarked ? "border-violet-300 bg-violet-500 text-white" : `border-white/60 bg-black/40 text-transparent group-hover:opacity-100 ${selecting ? "" : "opacity-0"}`}`}
+                  >
+                    <Icon name="check" className="h-3.5 w-3.5" />
+                  </button>
                   {p.error && (
-                    <span className="absolute top-2 left-2 rounded-md bg-rose-500/80 px-1.5 py-0.5 text-[10px] font-semibold">
+                    <span className="absolute top-2 left-9 rounded-md bg-rose-500/80 px-1.5 py-0.5 text-[10px] font-semibold">
                       {p.loaded ? "reload failed" : "error"}
                     </span>
                   )}
@@ -329,12 +418,43 @@ export default function Gallery({
               </div>
             );
           })}
-          {visible.length === 0 && <p className="col-span-full p-6 text-sm text-slate-400">{playlist && playlist.presets.length === 0 ? "This playlist is empty. Show all presets, select one and tick this playlist in the sidebar." : "No presets match."}</p>}
+          {visible.length === 0 && <p className="col-span-full p-6 text-sm text-slate-400">{playlist && playlist.presets.length === 0 ? "This playlist is empty. Click its name above to show all presets, select some and tick this playlist in the sidebar." : "No presets match."}</p>}
         </div>
       </div>
 
       <Panel className="flex w-80 shrink-0 flex-col overflow-hidden">
-        {sel ? (
+        {selecting ? (
+          <>
+            <div className="flex items-start justify-between gap-2 border-b border-white/5 p-4">
+              <div>
+                <div className="text-lg font-semibold">
+                  {markedPresets.length} {markedPresets.length === 1 ? "preset" : "presets"} selected
+                </div>
+                <div className="text-xs text-slate-400">Tick a playlist below to add them all.</div>
+              </div>
+              <Btn onClick={clearMarked}>Clear</Btn>
+            </div>
+            <div className="min-h-24 flex-1 overflow-y-auto p-2">
+              {markedPresets.map((p) => (
+                <div key={p.id} className="flex items-center gap-2 rounded-lg px-2 py-1 hover:bg-white/5">
+                  <span className="min-w-0 flex-1 truncate text-sm">{p.name}</span>
+                  <span className="text-[11px] text-slate-500">{p.category}</span>
+                  <button
+                    onClick={() => toggleMark(p.id)}
+                    aria-label={`Unselect ${p.name}`}
+                    title="Unselect"
+                    className="rounded p-0.5 text-slate-500 hover:bg-white/10 hover:text-white"
+                  >
+                    <Icon name="close" className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            {status?.playlists && (
+              <PlaylistPicker key="marked" presetIds={markedPresets.map((p) => p.id)} playlists={playlists} refreshStatus={refreshStatus} />
+            )}
+          </>
+        ) : sel ? (
           <>
             <div className="border-b border-white/5 p-4">
               <div className="flex items-start justify-between gap-2">
@@ -366,7 +486,7 @@ export default function Gallery({
                 <p className="text-sm text-slate-400">Apply this preset to adjust its settings live on your devices.</p>
               )}
             </div>
-            {status?.playlists && <PlaylistPicker preset={sel} playlists={playlists} refreshStatus={refreshStatus} />}
+            {status?.playlists && <PlaylistPicker key={sel.id} presetIds={[sel.id]} playlists={playlists} refreshStatus={refreshStatus} />}
             <div className="flex gap-2 border-t border-white/5 p-3">
               {sel.id === activeId && sel.controls.length > 0 && (
                 <Btn
