@@ -22,7 +22,8 @@
 
 use crate::canvas::{self, CanvasSize, Placement};
 use crate::config::{
-    in_quiet_window, BackendKind, ColorOrder, Config, DeviceSettings, ShuffleMode, SHUFFLE_MAX_SECS, SHUFFLE_MIN_SECS,
+    in_quiet_window, BackendKind, ColorOrder, Config, DeviceSettings, Playlist, ShuffleMode, PLAYLISTS_MAX, PLAYLIST_NAME_MAX,
+    SHUFFLE_MAX_SECS, SHUFFLE_MIN_SECS,
 };
 use crate::hardware::composite::CompositeBackend;
 use crate::hardware::mock::MockBackend;
@@ -1151,6 +1152,7 @@ impl Engine {
             })),
             "active_error": self.active_error,
             "shuffle": self.shuffle_json(),
+            "playlists": self.playlists_json(),
             "devices": self.devices.len(),
             "leds": leds,
             "frames": self.stats.frames,
@@ -1725,12 +1727,16 @@ impl Engine {
         }
     }
 
-    /// Presets random play can pick: loaded, and in the selection when mode is `selected`.
+    /// Presets random play can pick: loaded, and in the selection or playlist if the mode asks for one.
     fn shuffle_pool(&self) -> Vec<String> {
         let loaded = self.lib.entries().filter(|e| e.module.is_some()).map(|e| e.id.clone());
         match self.cfg.shuffle.mode {
             ShuffleMode::All => loaded.collect(),
             ShuffleMode::Selected => loaded.filter(|id| self.cfg.shuffle.selected.contains(id)).collect(),
+            ShuffleMode::Playlist => match self.playlist(&self.cfg.shuffle.playlist) {
+                Some(p) => loaded.filter(|id| p.presets.contains(id)).collect(),
+                None => Vec::new(),
+            },
         }
     }
 
@@ -1800,13 +1806,15 @@ impl Engine {
             "interval_secs": s.interval_secs,
             "mode": s.mode,
             "selected": s.selected,
-            "pool": if s.enabled || s.mode == ShuffleMode::Selected { self.shuffle_pool().len() } else { self.lib.entries().filter(|e| e.module.is_some()).count() },
+            "playlist": s.playlist,
+            "pool": self.shuffle_pool().len(),
             "next_in": left.map(|d| (d.as_secs_f64() * 10.0).round() / 10.0),
         })
     }
 
     /// Updates random play. Body fields (all optional): `enabled`, `interval_secs`, `mode`
-    /// (`"all"` | `"selected"`), `selected` (preset ids). Turning it on switches right away.
+    /// (`"all"` | `"selected"` | `"playlist"`), `selected` (preset ids), `playlist` (playlist id).
+    /// Turning it on switches right away, and so does a new choice without the current preset.
     pub fn set_shuffle(&mut self, v: &Value) -> Result<Value, String> {
         let mut s = self.cfg.shuffle.clone();
         if let Some(i) = v.get("interval_secs") {
@@ -1814,7 +1822,7 @@ impl Engine {
             s.interval_secs = (i.round().max(0.0) as u64).clamp(SHUFFLE_MIN_SECS as u64, SHUFFLE_MAX_SECS as u64) as u32;
         }
         if let Some(m) = v.get("mode") {
-            s.mode = serde_json::from_value(m.clone()).map_err(|_| "mode must be \"all\" or \"selected\"")?;
+            s.mode = serde_json::from_value(m.clone()).map_err(|_| "mode must be \"all\", \"selected\" or \"playlist\"")?;
         }
         if let Some(sel) = v.get("selected") {
             let arr = sel.as_array().ok_or("selected must be an array of preset ids")?;
@@ -1827,12 +1835,19 @@ impl Engine {
             }
             s.selected = ids;
         }
+        if let Some(p) = v.get("playlist") {
+            s.playlist = p.as_str().ok_or("playlist must be a playlist id")?.to_string();
+        }
+        if s.mode == ShuffleMode::Playlist && self.playlist(&s.playlist).is_none() {
+            return Err("that playlist does not exist".into());
+        }
         let turn_on = v.get("enabled").and_then(|b| b.as_bool());
         let was = s.enabled;
         if let Some(on) = turn_on {
             s.enabled = on;
         }
-        let pool_changed = s.mode != self.cfg.shuffle.mode || s.selected != self.cfg.shuffle.selected;
+        let old = &self.cfg.shuffle;
+        let pool_changed = s.mode != old.mode || s.selected != old.selected || s.playlist != old.playlist;
         let interval_changed = s.interval_secs != self.cfg.shuffle.interval_secs;
         self.cfg.shuffle = s;
         if pool_changed {
@@ -1845,9 +1860,12 @@ impl Engine {
             return Err(match self.cfg.shuffle.mode {
                 ShuffleMode::All => "no presets are loaded".into(),
                 ShuffleMode::Selected => "select at least one preset that loads".into(),
+                ShuffleMode::Playlist => "this playlist has no presets to play yet".into(),
             });
         }
-        if self.cfg.shuffle.enabled && !was {
+        let current = self.active.as_ref().map(|a| a.id.clone()).unwrap_or_default();
+        let left_pool = pool_changed && !self.shuffle_pool().contains(&current);
+        if self.cfg.shuffle.enabled && (!was || left_pool) {
             self.shuffle_bag.clear();
             self.shuffle_advance();
         } else if self.cfg.shuffle.enabled && interval_changed {
@@ -1875,6 +1893,105 @@ impl Engine {
             self.schedule_shuffle();
             self.mark_dirty();
         }
+    }
+
+    // ---- playlists --------------------------------------------------------------------------
+
+    fn playlist(&self, id: &str) -> Option<&Playlist> {
+        self.cfg.playlists.iter().find(|p| p.id == id)
+    }
+
+    pub fn playlists_json(&self) -> Value {
+        json!(self.cfg.playlists)
+    }
+
+    /// Trims a playlist name and rejects empty, overlong and duplicate ones (`except`: the playlist being renamed).
+    fn check_playlist_name(&self, v: Option<&Value>, except: &str) -> Result<String, String> {
+        let name = v.and_then(|n| n.as_str()).ok_or("name must be a string")?.trim().to_string();
+        if name.is_empty() || name.chars().count() > PLAYLIST_NAME_MAX {
+            return Err(format!("a playlist name needs 1 to {PLAYLIST_NAME_MAX} characters"));
+        }
+        if self.cfg.playlists.iter().any(|p| p.id != except && p.name.to_lowercase() == name.to_lowercase()) {
+            return Err(format!("there is already a playlist called \"{name}\""));
+        }
+        Ok(name)
+    }
+
+    /// Reads a list of existing preset ids from a request field (missing: empty).
+    fn preset_ids(&self, v: Option<&Value>) -> Result<Vec<String>, String> {
+        let Some(v) = v else { return Ok(Vec::new()) };
+        let mut ids: Vec<String> = Vec::new();
+        for x in v.as_array().ok_or("presets must be an array of preset ids")? {
+            let id = x.as_str().ok_or("presets must be an array of preset ids")?;
+            if self.lib.get(id).is_none() {
+                return Err(format!("unknown preset '{id}'"));
+            }
+            if !ids.iter().any(|i| i == id) {
+                ids.push(id.to_string());
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Creates a playlist from `name` and optional `presets`. Returns it.
+    pub fn create_playlist(&mut self, v: &Value) -> Result<Value, String> {
+        if self.cfg.playlists.len() >= PLAYLISTS_MAX {
+            return Err(format!("there can be at most {PLAYLISTS_MAX} playlists"));
+        }
+        let name = self.check_playlist_name(v.get("name"), "")?;
+        let presets = self.preset_ids(v.get("presets"))?;
+        let n = self.cfg.playlists.iter().filter_map(|p| p.id.strip_prefix('p')?.parse::<u32>().ok()).max().unwrap_or(0);
+        let p = Playlist { id: format!("p{}", n.saturating_add(1)), name, presets };
+        let out = json!(p);
+        self.cfg.playlists.push(p);
+        self.mark_dirty();
+        Ok(out)
+    }
+
+    /// Changes a playlist: `name`, `add` and `remove` (preset ids), all optional. Returns it.
+    pub fn update_playlist(&mut self, id: &str, v: &Value) -> Result<Value, String> {
+        let i = self.cfg.playlists.iter().position(|p| p.id == id).ok_or("that playlist does not exist")?;
+        let name = v.get("name").map(|n| self.check_playlist_name(Some(n), id)).transpose()?;
+        let mut add = self.preset_ids(v.get("add"))?;
+        // Ids of deleted presets can be removed too, so these are not checked against the library.
+        let remove: Vec<&str> = match v.get("remove") {
+            Some(r) => r.as_array().ok_or("remove must be an array of preset ids")?.iter().filter_map(|x| x.as_str()).collect(),
+            None => Vec::new(),
+        };
+        let p = &mut self.cfg.playlists[i];
+        if let Some(n) = name {
+            p.name = n;
+        }
+        p.presets.retain(|x| !remove.contains(&x.as_str()));
+        add.retain(|x| !p.presets.contains(x));
+        p.presets.extend(add.iter().cloned());
+        let out = json!(p);
+        // Playing now: new presets join the current round. Removed ones are skipped when drawn.
+        if self.cfg.shuffle.enabled && self.cfg.shuffle.mode == ShuffleMode::Playlist && self.cfg.shuffle.playlist == id {
+            for x in add {
+                if !self.shuffle_bag.contains(&x) {
+                    let at = (self.next_rand() % (self.shuffle_bag.len() as u64 + 1)) as usize;
+                    self.shuffle_bag.insert(at, x);
+                }
+            }
+        }
+        self.mark_dirty();
+        Ok(out)
+    }
+
+    /// Deletes a playlist (never its presets). Random play stops if it was playing this one.
+    pub fn delete_playlist(&mut self, id: &str) -> Result<Value, String> {
+        let i = self.cfg.playlists.iter().position(|p| p.id == id).ok_or("that playlist does not exist")?;
+        self.cfg.playlists.remove(i);
+        if self.cfg.shuffle.playlist == id {
+            if self.cfg.shuffle.mode == ShuffleMode::Playlist {
+                self.stop_shuffle();
+                self.cfg.shuffle.mode = ShuffleMode::All;
+            }
+            self.cfg.shuffle.playlist.clear();
+        }
+        self.mark_dirty();
+        Ok(self.playlists_json())
     }
 
     // ---- test helpers -----------------------------------------------------------------------

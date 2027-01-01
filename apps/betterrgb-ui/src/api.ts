@@ -53,6 +53,8 @@ export interface Status {
   active_error: PresetError | null;
   /** "Play random": a random preset on a timer. */
   shuffle?: Shuffle;
+  /** Missing when the daemon is older than this window. */
+  playlists?: Playlist[];
   devices: number;
   leds: number;
   frames: number;
@@ -68,7 +70,14 @@ export interface Status {
   events: string[];
 }
 
-export type ShuffleMode = "all" | "selected";
+/** A named group of presets. Ids of presets that no longer exist may remain in it. */
+export interface Playlist {
+  id: string;
+  name: string;
+  presets: string[];
+}
+
+export type ShuffleMode = "all" | "selected" | "playlist";
 
 export interface Shuffle {
   enabled: boolean;
@@ -76,6 +85,8 @@ export interface Shuffle {
   mode: ShuffleMode;
   /** Preset ids used in "selected" mode. */
   selected: string[];
+  /** Playlist id used in "playlist" mode. */
+  playlist: string;
   /** Presets random play can currently pick from. */
   pool: number;
   /** Seconds until the next switch (counts down while running, frozen while paused). */

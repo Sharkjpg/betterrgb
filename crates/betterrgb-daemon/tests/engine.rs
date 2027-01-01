@@ -699,3 +699,61 @@ fn pausing_turns_devices_off_every_time_and_keeps_them_off() {
         assert!(all_black(&e), "round {round}: still black while paused");
     }
 }
+
+#[test]
+fn playlists_are_edited_and_played() {
+    let dir = temp_presets(&[("moving", MOVING), ("white", STATIC_WHITE), ("third", MOVING), ("fourth", STATIC_WHITE)]);
+    let mut e = engine("moving", &dir);
+    let active = |e: &Engine| e.status_json()["active"]["id"].as_str().unwrap().to_string();
+
+    let a = e.create_playlist(&json!({ "name": "  Evening ", "presets": ["white", "white"] })).unwrap();
+    assert_eq!(a, json!({ "id": "p1", "name": "Evening", "presets": ["white"] }));
+    let b = e.create_playlist(&json!({ "name": "Party" })).unwrap();
+    assert_eq!(b["id"], "p2");
+
+    // Bad names and presets are refused and change nothing.
+    for bad in [json!({}), json!({ "name": " " }), json!({ "name": "EVENING" }), json!({ "name": "x".repeat(41) }), json!({ "name": "New", "presets": ["nope"] })] {
+        assert!(e.create_playlist(&bad).is_err(), "{bad}");
+    }
+    assert!(e.update_playlist("p2", &json!({ "name": "evening" })).is_err());
+    assert!(e.update_playlist("p9", &json!({ "name": "x" })).is_err());
+    assert_eq!(e.status_json()["playlists"].as_array().unwrap().len(), 2);
+
+    // Renaming to the same name in another case, adding and removing.
+    let a = e.update_playlist("p1", &json!({ "name": "evening", "add": ["third", "white"] })).unwrap();
+    assert_eq!(a, json!({ "id": "p1", "name": "evening", "presets": ["white", "third"] }));
+
+    // An empty or unknown playlist cannot be played.
+    assert!(e.set_shuffle(&json!({ "enabled": true, "mode": "playlist", "playlist": "p2" })).is_err());
+    assert!(e.set_shuffle(&json!({ "enabled": true, "mode": "playlist", "playlist": "p9" })).is_err());
+    assert!(!e.config().shuffle.enabled);
+
+    let s = e.set_shuffle(&json!({ "enabled": true, "mode": "playlist", "playlist": "p1" })).unwrap();
+    assert_eq!(s["pool"], 2);
+    for _ in 0..4 {
+        assert!(["white", "third"].contains(&active(&e).as_str()));
+        e.shuffle_skip().unwrap();
+    }
+
+    // Edits apply while it plays, without jumping away from the current preset.
+    let now = active(&e);
+    e.update_playlist("p1", &json!({ "add": ["fourth"], "remove": [now.clone()] })).unwrap();
+    assert_eq!(active(&e), now);
+    for _ in 0..4 {
+        e.shuffle_skip().unwrap();
+        assert_ne!(active(&e), now, "removed presets no longer play");
+    }
+
+    // Choosing another playlist while playing switches to it at once.
+    e.update_playlist("p2", &json!({ "add": ["moving"] })).unwrap();
+    e.set_shuffle(&json!({ "enabled": true, "mode": "playlist", "playlist": "p2" })).unwrap();
+    assert_eq!(active(&e), "moving");
+
+    // Deleting the one that plays stops random play; ids are not reused while others exist.
+    e.delete_playlist("p1").unwrap();
+    assert!(e.config().shuffle.enabled);
+    assert_eq!(e.create_playlist(&json!({ "name": "Third" })).unwrap()["id"], "p3");
+    e.delete_playlist("p2").unwrap();
+    assert!(!e.config().shuffle.enabled);
+    assert_eq!(e.shuffle_json()["mode"], "all");
+}

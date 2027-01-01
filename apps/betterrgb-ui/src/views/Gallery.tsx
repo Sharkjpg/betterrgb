@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, b64ToBytes, debounce, get, paintRgb, previews, type ParamValue, type Params, type PresetInfo, type Status } from "../api";
+import { PlaylistBar, PlaylistPicker } from "../components/Playlists";
 import { Btn, Icon, Panel, ParamControls } from "../components/ui";
 
 const PW = 40;
@@ -19,6 +20,7 @@ export default function Gallery({
   const [category, setCategory] = useState<string>("All");
   const [tag, setTag] = useState<string | null>(null);
   const [favOnly, setFavOnly] = useState(false);
+  const [playlistId, setPlaylistId] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [params, setParams] = useState<Params>({});
   const canvases = useRef(new Map<string, HTMLCanvasElement>());
@@ -97,7 +99,10 @@ export default function Gallery({
     return [...n.entries()].sort((a, b) => b[1] - a[1]).slice(0, 14).map(([t]) => t);
   }, [presets]);
 
+  const playlists = status?.playlists ?? [];
+  const playlist = playlists.find((l) => l.id === playlistId) ?? null;
   const visible = presets.filter((p) => {
+    if (playlist && !playlist.presets.includes(p.id)) return false;
     if (favOnly && !p.favorite) return false;
     if (category !== "All" && (p.category ?? "Other") !== category) return false;
     if (tag && !p.tags.includes(tag)) return false;
@@ -227,6 +232,39 @@ export default function Gallery({
             </button>
           ))}
         </div>
+        {playlists.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-xs text-slate-500">Playlists</span>
+            {playlists.map((l) => (
+              <button
+                key={l.id}
+                aria-pressed={playlist?.id === l.id}
+                onClick={() => {
+                  if (playlist?.id === l.id) return setPlaylistId(null);
+                  // Show the whole playlist: an older filter would hide some of it.
+                  setPlaylistId(l.id);
+                  setCategory("All");
+                  setTag(null);
+                  setFavOnly(false);
+                  setQuery("");
+                }}
+                className={`max-w-48 truncate rounded-full px-3 py-1 text-xs transition ${playlist?.id === l.id ? "bg-violet-400/25 text-violet-100" : "bg-white/5 text-slate-400 hover:text-slate-200"}`}
+              >
+                {l.name} <span className="opacity-60">{presets.filter((p) => l.presets.includes(p.id)).length}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        {playlist && (
+          <PlaylistBar
+            key={playlist.id}
+            playlist={playlist}
+            count={presets.filter((p) => p.loaded && playlist.presets.includes(p.id)).length}
+            status={status}
+            refreshStatus={refreshStatus}
+            onClose={() => setPlaylistId(null)}
+          />
+        )}
         <div ref={grid} className="grid flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(210px,1fr))] gap-3 overflow-y-auto pr-1 pb-2">
           {visible.map((p) => {
             const isActive = p.id === activeId;
@@ -291,7 +329,7 @@ export default function Gallery({
               </div>
             );
           })}
-          {visible.length === 0 && <p className="col-span-full p-6 text-sm text-slate-400">No presets match.</p>}
+          {visible.length === 0 && <p className="col-span-full p-6 text-sm text-slate-400">{playlist && playlist.presets.length === 0 ? "This playlist is empty. Show all presets, select one and tick this playlist in the sidebar." : "No presets match."}</p>}
         </div>
       </div>
 
@@ -328,6 +366,7 @@ export default function Gallery({
                 <p className="text-sm text-slate-400">Apply this preset to adjust its settings live on your devices.</p>
               )}
             </div>
+            {status?.playlists && <PlaylistPicker preset={sel} playlists={playlists} refreshStatus={refreshStatus} />}
             <div className="flex gap-2 border-t border-white/5 p-3">
               {sel.id === activeId && sel.controls.length > 0 && (
                 <Btn

@@ -208,6 +208,22 @@ pub struct Config {
     pub quiet_hours: Option<serde_json::Value>,
     /// "Play random": switches to a random preset on a timer.
     pub shuffle: ShuffleConfig,
+    /// Named groups of presets, in the order they were created.
+    pub playlists: Vec<Playlist>,
+}
+
+pub const PLAYLIST_NAME_MAX: usize = 40;
+pub const PLAYLISTS_MAX: usize = 50;
+
+/// A named group of presets, for filtering the gallery and for "Play random".
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playlist {
+    /// Stable id, so renaming a playlist breaks nothing that refers to it.
+    pub id: String,
+    pub name: String,
+    /// Preset ids in the order they were added. Ids of deleted presets stay and are ignored.
+    pub presets: Vec<String>,
 }
 
 /// Which presets "Play random" picks from.
@@ -219,6 +235,8 @@ pub enum ShuffleMode {
     All,
     /// Only the presets in [`ShuffleConfig::selected`].
     Selected,
+    /// Only the presets in the playlist [`ShuffleConfig::playlist`].
+    Playlist,
 }
 
 pub const SHUFFLE_MIN_SECS: u32 = 5;
@@ -234,11 +252,13 @@ pub struct ShuffleConfig {
     pub mode: ShuffleMode,
     /// Preset ids used in [`ShuffleMode::Selected`].
     pub selected: Vec<String>,
+    /// Playlist id used in [`ShuffleMode::Playlist`].
+    pub playlist: String,
 }
 
 impl Default for ShuffleConfig {
     fn default() -> Self {
-        ShuffleConfig { enabled: false, interval_secs: 300, mode: ShuffleMode::All, selected: Vec::new() }
+        ShuffleConfig { enabled: false, interval_secs: 300, mode: ShuffleMode::All, selected: Vec::new(), playlist: String::new() }
     }
 }
 
@@ -261,6 +281,7 @@ impl Default for Config {
             static_gpu: false,
             quiet_hours: None,
             shuffle: ShuffleConfig::default(),
+            playlists: Vec::new(),
         }
     }
 }

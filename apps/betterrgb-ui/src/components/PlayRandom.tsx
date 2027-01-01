@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, get, type PresetInfo, type Shuffle, type ShuffleMode, type Status } from "../api";
+import { api, get, type Playlist, type PresetInfo, type Shuffle, type ShuffleMode, type Status } from "../api";
 import { Btn, Icon } from "./ui";
 
 type Unit = "s" | "m" | "h";
@@ -85,6 +85,10 @@ function PlayRandomDialog({
   const running = !!cur?.enabled;
   const [presets, setPresets] = useState<PresetInfo[] | null>(null);
   const [mode, setMode] = useState<ShuffleMode>(cur?.mode ?? "all");
+  const playlists = status?.playlists ?? [];
+  const [playlistId, setPlaylistId] = useState(cur?.playlist ?? "");
+  // Fall back to the first playlist when none was chosen yet or the chosen one is gone.
+  const playlist = playlists.find((l) => l.id === playlistId) ?? playlists[0];
   const [selected, setSelected] = useState<Set<string>>(new Set(cur?.selected ?? []));
   const [amount, setAmount] = useState(() => splitSecs(cur?.interval_secs ?? 300)[0]);
   const [unit, setUnit] = useState<Unit>(() => splitSecs(cur?.interval_secs ?? 300)[1]);
@@ -114,7 +118,11 @@ function PlayRandomDialog({
   const rawSecs = Math.round((Number.isFinite(amount) ? amount : 0) * UNIT_SECS[unit]);
   const secs = Math.min(MAX_SECS, Math.max(MIN_SECS, rawSecs));
   const tooShort = rawSecs < MIN_SECS;
-  const nothingSelected = mode === "selected" && selectedCount === 0;
+  const playlistCount = (id: string | undefined) => {
+    const ids = playlists.find((l) => l.id === id)?.presets ?? [];
+    return playable.filter((p) => ids.includes(p.id)).length;
+  };
+  const nothingSelected = (mode === "selected" && selectedCount === 0) || (mode === "playlist" && playlistCount(playlist?.id) === 0);
 
   const toggle = (id: string) =>
     setSelected((s) => {
@@ -140,9 +148,29 @@ function PlayRandomDialog({
   const config = () => ({
     interval_secs: secs,
     mode,
+    ...(mode === "playlist" && playlist ? { playlist: playlist.id } : {}),
     // Keep the selection even in "all" mode so switching back does not lose it.
     selected: playable.filter((p) => selected.has(p.id)).map((p) => p.id),
   });
+
+  /** Turns the ticked effects into a playlist, which can be renamed in the Gallery, and selects it. */
+  const saveAsPlaylist = async () => {
+    const taken = new Set(playlists.map((l) => l.name.toLowerCase()));
+    let name = "My picks";
+    for (let i = 2; taken.has(name.toLowerCase()); i++) name = `My picks ${i}`;
+    setBusy(true);
+    setError(null);
+    try {
+      const made = await api<Playlist>("POST", "/api/playlists", { name, presets: config().selected });
+      setPlaylistId(made.id);
+      setMode("playlist");
+      refreshStatus();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm" onMouseDown={onClose}>
@@ -170,11 +198,12 @@ function PlayRandomDialog({
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
           <section className="flex shrink-0 flex-col gap-2">
             <div className="text-xs font-medium tracking-wide text-slate-400 uppercase">Play</div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               {(
                 [
                   ["all", "All effects", `${playable.length} presets`],
                   ["selected", "Selected effects", `${selectedCount} chosen`],
+                  ["playlist", "Playlist", playlist ? `${playlist.name} · ${playlistCount(playlist.id)}` : "none yet"],
                 ] as [ShuffleMode, string, string][]
               ).map(([m, label, sub]) => (
                 <button
@@ -185,7 +214,7 @@ function PlayRandomDialog({
                   }`}
                 >
                   <div className="text-sm font-medium">{label}</div>
-                  <div className="text-[11px] text-slate-400">{presets ? sub : "…"}</div>
+                  <div className="truncate text-[11px] text-slate-400">{presets ? sub : "…"}</div>
                 </button>
               ))}
             </div>
@@ -232,6 +261,33 @@ function PlayRandomDialog({
             </div>
           </section>
 
+          {mode === "playlist" && (
+            <section className="flex shrink-0 flex-col gap-2">
+              <div className="text-xs font-medium tracking-wide text-slate-400 uppercase">Playlist</div>
+              {playlists.length === 0 ? (
+                <p className="text-sm text-slate-400">No playlists yet. Select a preset in the Gallery and make one in its sidebar.</p>
+              ) : (
+                <div className="flex max-h-64 flex-col overflow-y-auto rounded-xl border border-white/5">
+                  {playlists.map((l) => (
+                    <label key={l.id} className="flex cursor-pointer items-center gap-3 border-b border-white/5 px-3 py-1.5 last:border-0 hover:bg-white/5">
+                      <input
+                        type="radio"
+                        name="playlist"
+                        checked={playlist?.id === l.id}
+                        onChange={() => setPlaylistId(l.id)}
+                        className="h-4 w-4 accent-cyan-400"
+                      />
+                      <span className="min-w-0 flex-1 truncate text-sm">{l.name}</span>
+                      <span className="text-[11px] text-slate-500">
+                        {playlistCount(l.id)} {playlistCount(l.id) === 1 ? "preset" : "presets"}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
           {mode === "selected" && (
             <section className="flex shrink-0 flex-col gap-2">
               <div className="flex items-center gap-2">
@@ -252,6 +308,15 @@ function PlayRandomDialog({
                 <span className="text-slate-600">·</span>
                 <button className="text-xs text-slate-400 hover:text-white" onClick={() => setSelected(new Set())}>
                   None
+                </button>
+                <span className="text-slate-600">·</span>
+                <button
+                  className="text-xs text-cyan-200 hover:text-white disabled:opacity-40"
+                  disabled={busy || selectedCount === 0}
+                  onClick={saveAsPlaylist}
+                  title="Make a playlist from the ticked effects"
+                >
+                  Save as playlist
                 </button>
               </div>
               <div className="flex items-center gap-2 rounded-lg bg-white/5 px-2.5 py-1.5">
@@ -314,7 +379,7 @@ function PlayRandomDialog({
             </>
           ) : (
             <>
-              <div className="flex-1 text-xs text-slate-400">{nothingSelected ? "Pick at least one effect." : ""}</div>
+              <div className="flex-1 text-xs text-slate-400">{nothingSelected ? mode === "playlist" ? "This playlist has nothing to play yet." : "Pick at least one effect." : ""}</div>
               <Btn onClick={onClose}>Cancel</Btn>
               <Btn kind="primary" disabled={busy || nothingSelected || !presets || playable.length === 0} onClick={() => send({ ...config(), enabled: true })}>
                 <Icon name="play" className="h-4 w-4" /> Start
