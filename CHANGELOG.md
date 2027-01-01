@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Select several presets in the Gallery with Ctrl+click, Shift+click, their checkboxes or Select all
+  (Ctrl+A), then add them to a playlist or remove them from it in one click.
 - Playlists: tick the playlists a preset belongs to, or make a new one, in the Gallery sidebar. Click
   a playlist above the presets to see only its presets, and to play, rename or delete it.
 - Play random switches to a random preset on a timer, from all presets, a selection or a playlist.

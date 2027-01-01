@@ -1,27 +1,23 @@
-import { useEffect, useState } from "react";
-import { api, type Playlist, type PresetInfo, type Status } from "../api";
+import { useState } from "react";
+import { api, type Playlist, type Status } from "../api";
 import { Btn, Icon } from "./ui";
 
 const NAME_MAX = 40;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** Sidebar section: tick the playlists a preset belongs to, or start a new one with it. */
+/** Sidebar section: tick the playlists the given presets belong to, or start a new one with them. */
 export function PlaylistPicker({
-  preset,
+  presetIds,
   playlists,
   refreshStatus,
 }: {
-  preset: PresetInfo;
+  presetIds: string[];
   playlists: Playlist[];
   refreshStatus: () => void;
 }) {
   const [name, setName] = useState<string | null>(null); // null: the "new playlist" field is closed
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    setName(null);
-    setError(null);
-  }, [preset.id]);
 
   const run = async (method: string, path: string, body: unknown) => {
     setBusy(true);
@@ -38,7 +34,7 @@ export function PlaylistPicker({
     }
   };
   const create = async () => {
-    if (!busy && name?.trim() && (await run("POST", "/api/playlists", { name, presets: [preset.id] }))) setName(null);
+    if (!busy && name?.trim() && (await run("POST", "/api/playlists", { name, presets: presetIds }))) setName(null);
   };
 
   return (
@@ -77,17 +73,28 @@ export function PlaylistPicker({
       {playlists.length > 0 ? (
         <div className="-mx-2 flex max-h-44 flex-col overflow-y-auto">
           {playlists.map((l) => {
-            const on = l.presets.includes(preset.id);
+            const inList = presetIds.filter((id) => l.presets.includes(id)).length;
+            const on = inList === presetIds.length;
+            const some = inList > 0 && !on;
             return (
               <label key={l.id} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1 hover:bg-white/5">
                 <input
                   type="checkbox"
                   checked={on}
+                  // A dash: only some of the selected presets are in it. Ticking adds the rest.
+                  ref={(el) => {
+                    if (el) el.indeterminate = some;
+                  }}
                   disabled={busy}
-                  onChange={() => run("PATCH", `/api/playlists/${l.id}`, { [on ? "remove" : "add"]: [preset.id] })}
+                  onChange={() => run("PATCH", `/api/playlists/${l.id}`, { [on ? "remove" : "add"]: presetIds })}
                   className="h-4 w-4 accent-cyan-400"
                 />
                 <span className="min-w-0 flex-1 truncate text-sm">{l.name}</span>
+                {some && (
+                  <span className="text-[11px] text-slate-500">
+                    {inList} of {presetIds.length}
+                  </span>
+                )}
               </label>
             );
           })}
