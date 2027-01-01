@@ -153,6 +153,10 @@ export function Icon({ name, className = "h-5 w-5" }: { name: string; className?
     wand: <path d="M4 20L16 8M14 4l1 2 2 1-2 1-1 2-1-2-2-1 2-1zM19 11l.6 1.4L21 13l-1.4.6L19 15l-.6-1.4L17 13l1.4-.6z" />,
     check: <path d="M5 12l5 5L20 7" />,
     reset: <path d="M4 12a8 8 0 1 0 3-6.2M4 4v4h4" />,
+    shuffle: <path d="M16 4h4v4M4 20L20 4M20 16v4h-4M15 15l5 5M4 4l5 5" />,
+    skip: <path d="M6 5l9 7-9 7zM18 5v14" />,
+    stop: <path d="M6 6h12v12H6z" />,
+    close: <path d="M6 6l12 12M18 6L6 18" />,
   };
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className={className}>

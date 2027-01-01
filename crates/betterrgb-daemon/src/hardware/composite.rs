@@ -96,6 +96,12 @@ impl HardwareBackend for CompositeBackend {
         }
     }
 
+    fn forget_frame(&mut self, device: usize) {
+        if let Some(Src::Primary(i)) = self.map.get(device) {
+            self.primary.forget_frame(*i);
+        }
+    }
+
     fn last_frame(&self, device: usize) -> Option<&[u8]> {
         match self.map.get(device)? {
             Src::Primary(i) => self.primary.last_frame(*i),

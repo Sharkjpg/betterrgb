@@ -224,8 +224,15 @@ fn route(m: &Method, segs: &[&str], qs: &[(String, String)], body: Value, e: &En
                 Ok(p) => p,
                 Err(x) => return (400, err(x)),
             };
-            ok_or(e.call(move |e| e.activate(&id, params).map(|_| e.status_json())))
+            // Picking a preset by hand ends random play.
+            ok_or(e.call(move |e| {
+                e.stop_shuffle();
+                e.activate(&id, params).map(|_| e.status_json())
+            }))
         }
+        (Get, ["api", "shuffle"]) => some(e.call(|e| e.shuffle_json())),
+        (Post, ["api", "shuffle"]) | (Put, ["api", "shuffle"]) => ok_or(e.call(move |e| e.set_shuffle(&body))),
+        (Post, ["api", "shuffle", "next"]) => ok_or(e.call(|e| e.shuffle_skip())),
         (Patch, ["api", "active", "params"]) => {
             let params = match params_from(Some(body.get("params").unwrap_or(&body))) {
                 Ok(Some(p)) => p,

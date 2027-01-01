@@ -206,6 +206,40 @@ pub struct Config {
     /// Read it through [`Config::quiet_window`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quiet_hours: Option<serde_json::Value>,
+    /// "Play random": switches to a random preset on a timer.
+    pub shuffle: ShuffleConfig,
+}
+
+/// Which presets "Play random" picks from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShuffleMode {
+    /// Every preset that loads.
+    #[default]
+    All,
+    /// Only the presets in [`ShuffleConfig::selected`].
+    Selected,
+}
+
+pub const SHUFFLE_MIN_SECS: u32 = 5;
+pub const SHUFFLE_MAX_SECS: u32 = 7 * 24 * 3600;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShuffleConfig {
+    /// Random play is running (survives daemon restarts).
+    pub enabled: bool,
+    /// Seconds each preset plays before the next random one.
+    pub interval_secs: u32,
+    pub mode: ShuffleMode,
+    /// Preset ids used in [`ShuffleMode::Selected`].
+    pub selected: Vec<String>,
+}
+
+impl Default for ShuffleConfig {
+    fn default() -> Self {
+        ShuffleConfig { enabled: false, interval_secs: 300, mode: ShuffleMode::All, selected: Vec::new() }
+    }
 }
 
 impl Default for Config {
@@ -226,6 +260,7 @@ impl Default for Config {
             native_hid: true,
             static_gpu: false,
             quiet_hours: None,
+            shuffle: ShuffleConfig::default(),
         }
     }
 }

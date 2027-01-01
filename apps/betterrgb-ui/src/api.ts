@@ -51,6 +51,8 @@ export interface Status {
   brightness: number;
   active: { id: string; name: string; revision: number; params: Params; controls: Control[] } | null;
   active_error: PresetError | null;
+  /** "Play random": a random preset on a timer. */
+  shuffle?: Shuffle;
   devices: number;
   leds: number;
   frames: number;
@@ -64,6 +66,20 @@ export interface Status {
     openrgb: { host: string; port: number; autostart: boolean; executable: string; stop_on_exit: boolean };
   };
   events: string[];
+}
+
+export type ShuffleMode = "all" | "selected";
+
+export interface Shuffle {
+  enabled: boolean;
+  interval_secs: number;
+  mode: ShuffleMode;
+  /** Preset ids used in "selected" mode. */
+  selected: string[];
+  /** Presets random play can currently pick from. */
+  pool: number;
+  /** Seconds until the next switch (counts down while running, frozen while paused). */
+  next_in: number | null;
 }
 
 export interface Placement {

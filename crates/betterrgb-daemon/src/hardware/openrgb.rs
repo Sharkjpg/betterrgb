@@ -950,6 +950,12 @@ impl HardwareBackend for OpenRgbSdkBackend {
         r
     }
 
+    fn forget_frame(&mut self, device: usize) {
+        if let Some(f) = self.last_sent.get_mut(device) {
+            *f = None;
+        }
+    }
+
     fn start_server(&mut self) -> Result<String, String> {
         if self.conn.is_some() {
             return Ok("OpenRGB server is already running".into());
